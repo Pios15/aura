@@ -12,6 +12,8 @@ Available now: offline plan preview and serial creation of GitHub issues with ep
 
 ## 2. Durable scheduling and parallel Operators
 
+Available now: bounded, explicitly dispatched batches of independent tasks with a shared pinned base and separate per-task volumes and results.
+
 - Store task state and dependency information. Claim work atomically, recover interrupted runs, and retry transient failures within configured limits.
 - Dispatch independent tasks with a concurrency limit. Give each run its own workspace, artifacts, and writable state. Define a safe sharing policy for authentication and dependency caches before enabling concurrency.
 - Record the base commit and result for each assignment. Start dependent tasks from a base that includes their prerequisites. Surface overlapping changes and verify the combined result against the epic's acceptance criteria.

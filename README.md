@@ -63,9 +63,9 @@ The snapshot comes from a committed Git tree. Repositories requiring submodules,
 Git LFS content, or Git history during builds need an adapted setup. Review the
 patch and logs before publication. Keep the output directory private because logs and diffs can contain project data.
 
-This starter supports manually dispatched, serial assignments. The Coordinator
+This starter supports manual dispatch of single assignments and independent batches. The Coordinator
 workflow is supplied as a skill for an interactive Codex session. See the
-[roadmap](ROADMAP.md) for automatic issue creation, parallel Operators, and
+[roadmap](ROADMAP.md) for durable scheduling and
 review and publication.
 
 ## Review an assignment
@@ -85,3 +85,21 @@ references the epic. Use one publisher at a time for an epic. After a partial
 failure, retry the same plan. Approval to run the Operators is separate.
 
 Run the offline intake tests with `python3 -m unittest discover -s tests`.
+
+## Run independent assignments in parallel
+
+Select approved tasks whose prerequisites are already in the base commit.
+Prepare a separate authenticated volume for each Operator using the login
+instructions above. Reserve each volume for this batch until it finishes.
+
+```sh
+python3 .aura/parallel.py --repo . --base HEAD --image project-aura:local \
+  --jobs 2 --output /tmp/aura-batch-001 \
+  --assignment docs.md project-aura-auth-1 \
+  --assignment parser.md project-aura-auth-2
+```
+
+Each assignment gets its own snapshot, verifier and output directory. A failed
+assignment makes the batch exit nonzero. Other assignments finish normally.
+Review successful patches and run project checks on the combined changes
+before dispatching the next wave. Cross-batch claims remain manual.

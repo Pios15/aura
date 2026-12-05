@@ -1,0 +1,52 @@
+"""Dispatch a batch of approved independent assignments from one base commit."""
+import argparse
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+import re
+import subprocess
+import sys
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--repo", type=Path, default=Path.cwd())
+    parser.add_argument("--base", default="HEAD")
+    parser.add_argument("--image", required=True)
+    parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--jobs", type=int, default=2)
+    parser.add_argument("--assignment", nargs=2, metavar=("TASK_FILE", "AUTH_VOLUME"),
+                        action="append", required=True)
+    args = parser.parse_args()
+    repo = args.repo.resolve()
+    output = args.output.resolve()
+    if args.jobs < 1 or output.is_relative_to(repo):
+        parser.error("Use positive --jobs and a new output directory outside the checkout")
+    tasks = set()
+    volumes = set()
+    commands = []
+    base = subprocess.check_output(
+        ["git", "-C", str(repo), "rev-parse", "--verify", "--end-of-options",
+         args.base + "^{commit}"], text=True).strip()
+    for filename, volume in args.assignment:
+        task = Path(filename).resolve()
+        if not task.is_file() or task in tasks:
+            parser.error(f"Missing or duplicate task file: {task}")
+        if volume in volumes or not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.-]+", volume):
+            parser.error("Each assignment needs its own valid Docker login volume")
+        tasks.add(task)
+        volumes.add(volume)
+        destination = output / f"{len(commands) + 1}-{task.stem}"
+        commands.append([sys.executable, str(Path(__file__).with_name("run.py")),
+                         "--repo", str(repo), "--base", base, "--image", args.image,
+                         "--auth-volume", volume, "--task", str(task),
+                         "--output", str(destination)])
+    output.mkdir(mode=0o700)
+    with ThreadPoolExecutor(max_workers=args.jobs) as pool:
+        results = list(pool.map(subprocess.call, commands))
+    for command, code in zip(commands, results):
+        print(f"{command[-1]}: exit {code}")
+    return int(any(results))
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
