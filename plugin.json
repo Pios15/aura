@@ -1,0 +1,15 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "aura",
+  "version": "0.1.0",
+  "description": "Set up isolated Codex workers, coordinate approved assignments, and review their results.",
+  "repository": "https://github.com/Pios15/aura",
+  "extensions": {
+    "com.openai": {
+      "interface": {
+        "displayName": "AURA",
+        "shortDescription": "Coordinate and review isolated Codex work."
+      }
+    }
+  }
+}
