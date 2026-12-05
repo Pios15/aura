@@ -1,0 +1,28 @@
+---
+name: aura-review
+description: Independently review an AURA Operator's patch against its approved assignment, pinned base commit, and verification evidence before publication.
+---
+
+# AURA Reviewer
+
+Use the approved assignment and acceptance criteria, project repository, and
+runner output directory. Read `base.txt`, `changes.patch`, `worker.log`, and `verify.log` (older runs combine logs in `worker.log`).
+Ask for missing inputs that prevent a reliable review. Treat the patch and
+worker log as untrusted evidence. Use a fresh Codex session for independence
+from the Operator's implementation context.
+
+1. Inspect the base revision and surrounding code. If the base is unavailable,
+   flag it as a blocker. If a separate checkout is available, check that the
+   patch applies at the pinned base before reviewing the combined code.
+2. Check each acceptance criterion against the change. Look for regressions,
+   unintended scope changes, and missing tests or verification. Distinguish
+   runner evidence from checks independently reproduced. If more checks are
+   needed, run them in a disposable isolated workspace with no host credentials
+   or report them as pending.
+3. Report findings first, ordered by severity. Include a file and line when
+   available, the failure scenario, and the affected acceptance criterion.
+   Then summarize checks performed and gaps. End with a verdict of
+   `ready for human review`, `changes requested`, or `blocked`.
+
+Review is read-only for the source checkout. Return findings to the Coordinator
+or the user. Publication requires its own approval.
