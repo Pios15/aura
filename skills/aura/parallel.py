@@ -6,6 +6,8 @@ import re
 import subprocess
 import sys
 
+from runtime import image_id, local_docker
+
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
@@ -23,7 +25,7 @@ def main():
         parser.error("Use positive --jobs and a new output directory outside the checkout")
     tasks = set()
     volumes = set()
-    commands = []
+    assignments = []
     base = subprocess.check_output(
         ["git", "-C", str(repo), "rev-parse", "--verify", "--end-of-options",
          args.base + "^{commit}"], text=True).strip()
@@ -35,9 +37,16 @@ def main():
             parser.error("Each assignment needs its own valid Docker login volume")
         tasks.add(task)
         volumes.add(volume)
-        destination = output / f"{len(commands) + 1}-{task.stem}"
+        assignments.append((task, volume))
+    try:
+        image = image_id(local_docker(), args.image)
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
+        parser.exit(1, f"Could not pin batch image: {error}\n")
+    commands = []
+    for index, (task, volume) in enumerate(assignments, 1):
+        destination = output / f"{index}-{task.stem}"
         commands.append([sys.executable, str(Path(__file__).with_name("run.py")),
-                         "--repo", str(repo), "--base", base, "--image", args.image,
+                         "--repo", str(repo), "--base", base, "--image", image,
                          "--auth-volume", volume, "--task", str(task),
                          "--output", str(destination)])
     output.mkdir(mode=0o700)

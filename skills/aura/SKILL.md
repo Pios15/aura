@@ -7,7 +7,7 @@ description: Set up AURA's containerized Codex development workflow in a softwar
 
 When setting up a repository, inspect its version files, lockfiles, CI, existing container setup and repository instructions. Configure a project-specific worker image and verification script using the checked-in requirements. Prefer the existing build wrapper and CI commands. Include local build and smoke-test commands. Ask about missing requirements only when they materially affect the setup.
 
-Copy `run.py` and `parallel.py` from this skill directory into `.aura/` in the project. Create `.aura/Dockerfile` and `.aura/verify.sh`. The image must provide Git, Python 3, a pinned Codex CLI, the project's build tools, and a non-root user with UID 1000 and a writable home. Verification runs from the project root using `sh .aura/verify.sh`. The configuration needs to be committed so the runner can export it from the selected base revision.
+Copy all five Python helpers together from this skill directory into `.aura/` in the project. Create `.aura/Dockerfile` and `.aura/verify.sh`. The image must provide Git, GNU timeout, tar, Python 3.9+, a pinned Codex CLI, the project's build tools, and a non-root user with UID 1000 and a writable home. The host pins the original verifier. Its script runs with the patched project root as the working directory. Use paths relative to that directory. The configuration needs to be committed so the runner can export it from the selected base revision.
 
 When coordinating, turn an approved objective into bounded assignments with acceptance criteria, dependencies and verification requirements. Track assignments against the exact base SHA. Dispatch only approved assignments, sequence dependencies, and review both the changes and verification results before declaring the objective complete. Keep issue creation, execution approval and publication separate. Use GitHub only where the session has authorized access.
 
@@ -38,3 +38,13 @@ with `--repo OWNER/REPO --epic NUMBER --plan FILE` to preview the full plan
 offline. After issue creation is authorized, repeat with `--publish`. Use a
 single publisher per epic. Rerunning reconciles existing issue bodies and
 stops on edits. Each new issue references the epic in its body.
+
+Use workflow.py for durable coordination. Run plan with the reviewed plan,
+base, target and trusted image, and --from-issues for a GitHub-backed epic.
+Record human execution approval with approve for each assignment. Dispatch
+eligible tasks, send each private output directory to a fresh Reviewer, and
+accept the exact reviewed patch hash only after human approval. A combined
+check precedes each integration. Dispatch again for the next wave. Use
+publish with the explicitly approved integrated head. An edited GitHub issue
+or moved target requires a new plan. See the repository README for recovery.
+Use trusted installed helpers when reviewing changes to the project's .aura files.
