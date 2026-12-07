@@ -1,0 +1,20 @@
+{
+  "name": "aura-dev",
+  "interface": {
+    "displayName": "AURA"
+  },
+  "plugins": [
+    {
+      "name": "aura",
+      "source": {
+        "source": "local",
+        "path": "./"
+      },
+      "policy": {
+        "installation": "AVAILABLE",
+        "authentication": "ON_INSTALL"
+      },
+      "category": "Development"
+    }
+  ]
+}
