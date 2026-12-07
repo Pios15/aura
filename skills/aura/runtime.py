@@ -1,0 +1,107 @@
+"""Private state, local daemon discovery and bounded subprocess output (Linux)."""
+from contextlib import contextmanager, ExitStack
+from pathlib import Path
+import fcntl
+import hashlib
+import json
+import os
+import re
+import selectors
+import subprocess
+import tempfile
+import time
+
+
+def digest(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def state_dir():
+    root = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local/state") / "aura"
+    root.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if root.is_symlink() or root.stat().st_uid != os.getuid() or root.stat().st_mode & 0o077:
+        raise ValueError(f"Expected a private state directory at {root}")
+    return root
+
+
+@contextmanager
+def claims(*keys):
+    with ExitStack() as stack:
+        handles = []
+        for key in sorted(set(keys)):
+            handle = stack.enter_context((state_dir() / (digest(key.encode()) + ".lock")).open("a+b"))
+            handles.append(handle.fileno())
+            try:
+                fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                raise ValueError("Another process holds the assignment, volume or plan claim") from None
+        yield tuple(handles)
+
+
+def save(path, value):
+    with tempfile.NamedTemporaryFile(mode="w", dir=path.parent, delete=False) as f:
+        json.dump(value, f, indent=2)
+        f.write("\n")
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(f.name, path)
+    fd = os.open(path.parent, os.O_RDONLY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def output(*args):
+    return subprocess.check_output(args, text=True, timeout=30).strip()
+
+
+def local_docker():
+    context = os.environ.get("DOCKER_CONTEXT")
+    endpoint = os.environ.get("DOCKER_HOST")
+    if context or not endpoint:
+        context = context or output("docker", "context", "show")
+        endpoint = output("docker", "context", "inspect", "--format",
+                          "{{.Endpoints.docker.Host}}", "--", context)
+    if not re.fullmatch(r"unix:///[^?#\s]+", endpoint):
+        raise ValueError("A local Unix socket is required for Docker")
+    cmd = ["docker", "--host", endpoint]
+    options = json.loads(output(*cmd, "info", "--format", "{{json .SecurityOptions}}"))
+    if "name=rootless" not in options:
+        raise ValueError("Select a rootless Docker daemon")
+    return cmd
+
+
+def image_id(docker, image):
+    value = output(*docker, "image", "inspect", "--format", "{{.Id}}", "--", image)
+    if not re.fullmatch(r"sha256:[0-9a-f]{64}", value):
+        raise ValueError("Expected an immutable local Docker image ID")
+    return value
+
+
+def bounded(cmd, source, stdout, stderr, timeout, limit):
+    deadline = time.monotonic() + timeout
+    total = 0
+    with subprocess.Popen(cmd, stdin=source, stdout=subprocess.PIPE,
+                          stderr=subprocess.PIPE) as proc:
+        try:
+            with selectors.DefaultSelector() as selector:
+                selector.register(proc.stdout, selectors.EVENT_READ, stdout)
+                selector.register(proc.stderr, selectors.EVENT_READ, stderr)
+                while selector.get_map():
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0 or not (events := selector.select(remaining)):
+                        raise TimeoutError("Stage exceeded its wall-clock deadline")
+                    for key, _ in events:
+                        chunk = os.read(key.fd, 65536)
+                        if not chunk:
+                            selector.unregister(key.fileobj)
+                            continue
+                        total += len(chunk)
+                        if total > limit:
+                            raise ValueError("Stage exceeded its output byte limit")
+                        key.data.write(chunk)
+            return proc.wait(timeout=max(0, deadline - time.monotonic()))
+        finally:
+            if proc.poll() is None:
+                proc.kill()

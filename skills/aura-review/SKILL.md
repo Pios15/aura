@@ -26,3 +26,12 @@ from the Operator's implementation context.
 
 Review is read-only for the source checkout. Return findings to the Coordinator
 or the user. Publication requires its own approval.
+
+Read result.json first. Check status, base, policy_base, image and patch_sha256.
+Inspect changed-files.json when present, including all verification inputs
+listed in the result. Inspect transitive build scripts, test discovery and
+test data touched by the patch. Record the reviewed patch SHA-256 with the
+verdict. A failed verification can leave a complete candidate for diagnosis.
+A worker-output.partial file records incomplete output and cannot be accepted.
+Keep raw logs, task text and patches in private storage. Share findings and
+the reviewed hash after checking them for sensitive information.

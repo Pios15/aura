@@ -1,0 +1,130 @@
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+SRC = Path(__file__).resolve().parents[1] / "skills/aura"
+sys.path.insert(0, str(SRC))
+from runtime import claims, local_docker
+
+IMAGE = "sha256:" + "a" * 64
+DOCKER = """#!/bin/sh
+if [ "$1" = context ]; then
+    case "$2" in show) echo fixture;; inspect) echo unix:///fixture;; esac
+    exit
+fi
+shift 2
+case "$1" in
+    info) echo '["name=rootless"]';;
+    image) echo IMAGE_ID;;
+    volume|rm) exit 0;;
+    run)
+        while [ "$1" != IMAGE_ID ]; do shift; done
+        shift
+        exec timeout "$@";;
+    *) exit 99;;
+esac
+""".replace("IMAGE_ID", IMAGE)
+
+
+class Fixture(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.repo = self.root / "source"
+        self.repo.mkdir()
+        (self.repo / ".aura").mkdir()
+        (self.repo / ".aura/verify.sh").write_text("test -f required && test -f result\n")
+        (self.repo / ".gitattributes").write_text("required export-ignore\n")
+        (self.repo / "required").touch()
+        self.bin = self.root / "bin"
+        self.bin.mkdir()
+        self.tool("docker", DOCKER)
+        self.tool("codex", "#!/bin/sh\ncat >/dev/null\ntouch result\n")
+        self.env = dict(os.environ, PATH=str(self.bin) + ":" + os.environ["PATH"],
+                        HOME=str(self.root), TMPDIR=str(self.root), GIT_CONFIG_NOSYSTEM="1",
+                        XDG_STATE_HOME=str(self.root / "state"), PYTHONDONTWRITEBYTECODE="1")
+        self.env.pop("DOCKER_CONTEXT", None)
+        self.env.pop("DOCKER_HOST", None)
+        for args in (["init", "-q"], ["add", "."], ["-c", "user.name=Test", "-c",
+                     "user.email=test@localhost", "commit", "-qm", "base"]):
+            subprocess.run(["git", *args], cwd=self.repo, env=self.env, check=True)
+
+    def tool(self, name, content):
+        path = self.bin / name
+        path.write_text(content)
+        path.chmod(0o700)
+
+    def cli(self, name, *args):
+        return subprocess.run([sys.executable, "-B", str(SRC / name), *map(str, args)],
+                              cwd=self.repo, env=self.env, capture_output=True, text=True)
+
+    def worker(self, *args):
+        task = self.root / "task"
+        task.touch()
+        return self.cli("run.py", "--image", "fixture", "--task", task, "--auth-volume",
+                        "fixture-vol", "--output", self.root / "out", *args)
+
+
+class RunnerTests(Fixture):
+    def test_exact_snapshot_and_patch(self):
+        r = self.worker()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        subprocess.run(["git", "apply", "--check", str(self.root / "out/changes.patch")],
+                       cwd=self.repo, check=True)
+        self.assertFalse((self.repo / "result").exists())
+
+    def test_base_policy_and_failure_evidence(self):
+        self.tool("codex", "#!/bin/sh\ncat >/dev/null\nprintf 'true\\n' > .aura/verify.sh\n")
+        self.assertNotEqual(self.worker().returncode, 0)
+        self.assertTrue((self.root / "out/changes.patch").stat().st_size)
+        self.assertIn("verification_failed", (self.root / "out/result.json").read_text())
+
+    def test_local_endpoint_and_volume_claim(self):
+        with patch.dict(os.environ, dict(self.env, DOCKER_HOST="tcp://example.invalid:2376"),
+                        clear=True), self.assertRaises(ValueError):
+            local_docker()
+        with patch.dict(os.environ, self.env, clear=True), claims("volume:test"):
+            with self.assertRaises(ValueError), claims("volume:test"):
+                pass
+
+    def test_output_limits(self):
+        self.tool("codex", "#!/bin/sh\nhead -c 8192 /dev/zero >&2\n")
+        result = self.worker("--max-bytes", "4096")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("byte limit", result.stderr)
+        self.assertLessEqual((self.root / "out/worker.log").stat().st_size, 4096)
+
+    def test_deadline(self):
+        self.tool("codex", "#!/bin/sh\nsleep 8\n")
+        self.assertNotEqual(self.worker("--timeout", "1").returncode, 0)
+        self.assertTrue((self.root / "out/result.json").exists())
+
+    def test_tree_inspection_budget_precedes_worker(self):
+        result = self.worker("--max-bytes", "64")
+        self.assertIn("byte limit", result.stderr)
+        self.assertFalse((self.root / "out").exists())
+
+    def test_submodule_snapshot_is_rejected(self):
+        base = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=self.repo, text=True).strip()
+        subprocess.run(["git", "update-index", "--add", "--cacheinfo", "160000", base, "child"],
+                       cwd=self.repo, check=True)
+        subprocess.run(["git", "-c", "user.name=Test", "-c", "user.email=test@localhost",
+                        "commit", "-qm", "gitlink"], cwd=self.repo, check=True)
+        result = self.worker()
+        self.assertIn("Submodules require", result.stderr)
+        self.assertFalse((self.root / "out").exists())
+
+    def test_tree_inspection_timeout_precedes_worker(self):
+        import shutil
+        import shlex
+        git = shlex.quote(shutil.which("git"))
+        self.tool("git", '#!/bin/sh\nif [ "$3" = ls-tree ]; then exec sleep 8; fi\n'
+                  + 'exec ' + git + ' "$@"\n')
+        result = self.worker("--timeout", "1")
+        self.assertIn("deadline", result.stderr)
+        self.assertFalse((self.root / "out").exists())
