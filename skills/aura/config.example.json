@@ -2,5 +2,11 @@
   "coordinator": {"model": "gpt-6.3-astra", "reasoning_effort": "high"},
   "operator": {"model": "gpt-6.2-sol", "reasoning_effort": "medium"},
   "reviewer": {"model": "gpt-6.3-astra", "reasoning_effort": "high"},
-  "dispatch": {"jobs": 2, "retries": 0}
+  "dispatch": {"jobs": 2, "retries": 0},
+  "limits": {
+    "stage_seconds": 3600, "max_bytes": 134217728,
+    "attempts_per_task": 0, "attempts_per_epic": 0, "attempts_per_day": 0,
+    "tokens_per_epic": 0, "tokens_per_day": 0,
+    "attempt_cost_cents": 0, "epic_budget_cents": 0, "daily_budget_cents": 0
+  }
 }

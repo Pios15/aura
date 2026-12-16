@@ -55,3 +55,5 @@ check precedes each integration. Dispatch again for the next wave. Use
 publish with the explicitly approved integrated head. An edited GitHub issue
 or moved target requires a new plan. See the repository README for recovery.
 Use trusted installed helpers when reviewing changes to the project's .aura files.
+
+Use the project’s trusted policy launcher when provided. Review configured limits before planning. Report blocked budgets and missing usage to the owner.
