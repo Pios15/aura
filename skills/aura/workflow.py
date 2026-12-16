@@ -12,6 +12,7 @@ import tempfile
 import uuid
 
 from issues import github, requests
+from runtime import DISPATCH_DEFAULTS, model_options, project_config, role_settings, worker_flags
 from runtime import claims, digest, image_id, local_docker, output, save, state_dir
 
 
@@ -43,6 +44,8 @@ def initialize(args, root):
     git(args.repo, "check-ref-format", "refs/heads/" + target)
     base = output("git", "-C", str(args.repo), "rev-parse", "--verify", "--end-of-options",
                   args.base + "^{commit}")
+    config = project_config(args.repo)
+    worker = role_settings(config, "operator", args)
     image = image_id(local_docker(), args.image)
     children = []
     if args.from_issues:
@@ -71,7 +74,8 @@ def initialize(args, root):
         git(repo, "fetch", "-q", "--no-tags", "--", str(args.repo.resolve()), base)
         git(repo, "update-ref", "refs/aura/base", base)
         save(staging / "state.json", dict(github=args.github, epic=args.epic, target=target,
-             base=base, head=base, image=image, tasks=records, created=now(), plan_approver=os.getuid()))
+             base=base, head=base, image=image, worker=worker, dispatch=config["dispatch"],
+             tasks=records, created=now(), plan_approver=os.getuid()))
         staging.rename(root)
 
 
@@ -89,14 +93,18 @@ def task_bytes(task):
 
 
 def approval(state, task):
-    return sha([state["github"], state["epic"], state["base"], state["image"],
-                task["revision"], task["depends"], digest(task_bytes(task)), task["volume"]])
+    fields = [state["github"], state["epic"], state["base"], state["image"],
+                task["revision"], task["depends"], digest(task_bytes(task)), task["volume"]]
+    # Plans created before model selection retain their original approval hash.
+    if "worker" in state:
+        fields.append(state["worker"])
+    return sha(fields)
 
 
 def runner(root, state, base, *args):
     return [sys.executable, str(Path(__file__).with_name("run.py")), "--repo",
             str(root / "objects.git"), "--base", base, "--policy-base", state["base"],
-            "--image", state["image"], *map(str, args)]
+            "--image", state["image"], *worker_flags(state.get("worker")), *map(str, args)]
 
 
 def dispatch(root, state, jobs, retries, save_state, lease):
@@ -159,6 +167,7 @@ def integrate(root, state, key, task, approved_hash):
     result = json.loads((run / "result.json").read_text())
     patch = (run / "changes.patch").read_bytes()
     if (task["state"] != "review" or result["status"] != "passed"
+            or result.get("requested_worker") != state.get("worker")
             or result["image"] != state["image"] or result["base"] != task["run_base"]
             or result["policy_base"] != state["base"] or result["input_sha256"] != digest(task_bytes(task))
             or digest(patch) != approved_hash or result["patch_sha256"] != approved_hash):
@@ -227,6 +236,7 @@ def main():
     parser.add_argument("--epic", required=True, type=int)
     subs = parser.add_subparsers(dest="action", required=True)
     init = subs.add_parser("plan")
+    model_options(init)
     init.add_argument("--repo", type=Path, default=Path.cwd())
     for name in ("target", "image"):
         init.add_argument("--" + name, required=True)
@@ -239,8 +249,8 @@ def main():
     approve.add_argument("id")
     approve.add_argument("--volume", required=True)
     run = subs.add_parser("dispatch")
-    run.add_argument("--jobs", type=int, default=2)
-    run.add_argument("--retries", type=int, default=0)
+    run.add_argument("--jobs", type=int)
+    run.add_argument("--retries", type=int)
     accept = subs.add_parser("accept")
     accept.add_argument("id")
     accept.add_argument("--patch-sha256", required=True)
@@ -273,7 +283,10 @@ def main():
                 print(json.dumps(state, indent=2))
                 return 0
             if args.action == "dispatch":
-                return dispatch(root, state, args.jobs, args.retries, persist, lease)
+                defaults = state.get("dispatch", DISPATCH_DEFAULTS)
+                jobs = defaults["jobs"] if args.jobs is None else args.jobs
+                retries = defaults["retries"] if args.retries is None else args.retries
+                return dispatch(root, state, jobs, retries, persist, lease)
             if args.action == "publish":
                 publish(root, state, args.approved_head)
             else:

@@ -21,12 +21,13 @@ class WorkflowTests(Fixture):
         plan.write_text(json.dumps([task, dict(task, id="second", depends_on=["first"])]))
         from pathlib import Path
         root = Path(self.flow("plan", "--repo", self.repo, "--plan", plan, "--image", "fixture",
-                             "--target", "main"))
+                             "--target", "main", "--reasoning-effort", "high"))
         for key in ("first", "second"):
             self.flow("approve", key, "--volume", key + "-volume")
         self.flow("dispatch")
         state = self.status()
         self.assertEqual(state["tasks"]["first"]["state"], "review")
+        self.assertEqual(state["worker"]["reasoning_effort"], "high")
         self.assertEqual(state["tasks"]["second"]["state"], "approved")
         self.flow("publish", "--approved-head", state["head"], ok=False)
         self.flow("accept", "first", "--patch-sha256", "wrong", ok=False)

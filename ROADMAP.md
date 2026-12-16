@@ -1,7 +1,7 @@
 # AURA development status
 
 The Coordinator and Reviewer skills support project setup, bounded plans,
-evidence-based review and explicit publication approval. Five Python helpers
+evidence-based review and explicit publication approval. Six Python helpers
 implement offline intake, issue creation and native links, pinned worker and
 verification containers, bounded parallel batches, and a durable epic workflow.
 

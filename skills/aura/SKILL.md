@@ -5,9 +5,16 @@ description: Set up AURA's containerized Codex development workflow in a softwar
 
 # AURA
 
+Read .aura/config.json when present and plan for its Operator settings. The default is GPT-6.2 Sol at medium effort. Give each assignment
+one observable outcome, the relevant files or interfaces, explicit exclusions,
+prerequisites, and a focused regression check. Resolve architectural choices
+before dispatch. Split cross-cutting work at independently verifiable boundaries.
+Keep a behavior change and its regression test together. If a task still needs
+a design decision, bring it back to the Coordinator before implementation.
+
 When setting up a repository, inspect its version files, lockfiles, CI, existing container setup and repository instructions. Configure a project-specific worker image and verification script using the checked-in requirements. Prefer the existing build wrapper and CI commands. Include local build and smoke-test commands. Ask about missing requirements only when they materially affect the setup.
 
-Copy all five Python helpers together from this skill directory into `.aura/` in the project. Create `.aura/Dockerfile` and `.aura/verify.sh`. The image must provide Git, GNU timeout, tar, Python 3.9+, a pinned Codex CLI, the project's build tools, and a non-root user with UID 1000 and a writable home. The host pins the original verifier. Its script runs with the patched project root as the working directory. Use paths relative to that directory. The configuration needs to be committed so the runner can export it from the selected base revision.
+Copy all six Python helpers together from this skill directory into `.aura/` in the project. For a new project, copy `config.example.json` to `.aura/config.json` if absent. Preserve existing project settings on upgrades. Create `.aura/Dockerfile` and `.aura/verify.sh`. The image must provide Git, GNU timeout, tar, Python 3.9+, a pinned Codex CLI, the project's build tools, and a non-root user with UID 1000 and a writable home. The host pins the original verifier. Its script runs with the patched project root as the working directory. Use paths relative to that directory. The configuration needs to be committed so the runner can export it from the selected base revision.
 
 When coordinating, turn an approved objective into bounded assignments with acceptance criteria, dependencies and verification requirements. Track assignments against the exact base SHA. Dispatch only approved assignments, sequence dependencies, and review both the changes and verification results before declaring the objective complete. Keep issue creation, execution approval and publication separate. Use GitHub only where the session has authorized access.
 
