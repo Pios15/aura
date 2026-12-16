@@ -108,6 +108,12 @@ def bounded(cmd, source, stdout, stderr, timeout, limit):
 
 
 EFFORTS = ("low", "medium", "high", "xhigh", "max", "ultra")
+LIMIT_DEFAULTS = {
+    "stage_seconds": 3600, "max_bytes": 128 * 1024**2,
+    "attempts_per_task": 0, "attempts_per_epic": 0, "attempts_per_day": 0,
+    "tokens_per_epic": 0, "tokens_per_day": 0,
+    "attempt_cost_cents": 0, "epic_budget_cents": 0, "daily_budget_cents": 0,
+}
 DISPATCH_DEFAULTS = {"jobs": 2, "retries": 0}
 
 
@@ -131,6 +137,7 @@ def project_config(repo):
         "operator": {"model": "gpt-6.2-sol", "reasoning_effort": "medium"},
         "reviewer": {"model": "gpt-6.3-astra", "reasoning_effort": "high"},
         "dispatch": DISPATCH_DEFAULTS.copy(),
+        "limits": LIMIT_DEFAULTS.copy(),
     }
     try:
         custom = json.loads(path.read_text(encoding="utf-8"))
@@ -147,12 +154,19 @@ def project_config(repo):
         if unknown:
             raise ValueError(f"Unknown {section} settings in {path}: {sorted(unknown)}")
         config[section].update(values)
-        if section != "dispatch":
+        if section in ("coordinator", "operator", "reviewer"):
             validate_role(section, config[section])
     for key, minimum, maximum in (("jobs", 1, 16), ("retries", 0, 5)):
         value = config["dispatch"][key]
         if type(value) is not int or not minimum <= value <= maximum:
             raise ValueError(f"dispatch.{key} must be an integer from {minimum} to {maximum}")
+    limits = config["limits"]
+    for key, value in limits.items():
+        minimum = 1 if key in ("stage_seconds", "max_bytes") else 0
+        if type(value) is not int or value < minimum:
+            raise ValueError(f"Invalid limits.{key}")
+    if (limits["epic_budget_cents"] or limits["daily_budget_cents"]) and not limits["attempt_cost_cents"]:
+        raise ValueError("Cost budgets require a positive attempt_cost_cents estimate")
     return config
 
 

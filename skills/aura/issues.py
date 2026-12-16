@@ -123,7 +123,7 @@ def publish(repo, epic, plan, api=github, journal=None, link=False):
         print(issue["html_url"], flush=True)
 
 
-def main():
+def main(*, render_issues=requests):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--repo", required=True)
     parser.add_argument("--epic", required=True, type=int)
@@ -140,7 +140,7 @@ def main():
     if args.adopt is not None and args.adopt < 1:
         parser.error("--adopt requires a positive issue number")
     try:
-        plan = list(requests(args.repo, args.epic, json.loads(args.plan.read_text())))
+        plan = list(render_issues(args.repo, args.epic, json.loads(args.plan.read_text())))
         if args.publish or args.reconcile is not None:
             key = f"issues:{args.repo.lower()}:{args.epic}"
             with claims(key):

@@ -235,6 +235,55 @@ or revised issue, run `aura archive` to retain the old evidence and plan again.
 Locks and journals coordinate processes sharing one host/user/state directory.
 Coordinate separate machines explicitly.
 
+## Trusted project policies (API v1)
+
+A trusted host launcher can subclass `workflow.Policy`, give it a stable,
+project-specific `name`, and call `workflow.main(policy)` with the usual CLI
+arguments. Pass the same renderer to `issues.main(render_issues=policy.render_issues)`
+for preview, creation and recovery. Keep the launcher outside worker control.
+AURA never imports policy code from a task, plan or candidate. Bump the name
+when behavior changes and archive and replan affected workflows.
+
+| Hook | Contract |
+| --- | --- |
+| `render_issues(repo, epic, tasks)` | Yield one marker, title and body tuple per assignment in order. |
+| `validate_issue(repo, number, title, body)` | Validate the open issue and return its stable revision digest. Rechecked at approval, dispatch, integration and publication. |
+| `task_bytes(task)` | Return deterministic bytes for both approval and execution, including any review feedback. |
+| `configure_operator()` | Return `workflow.OperatorOptions` for the worker only. Options are pinned at planning. |
+| `before_dispatch(state, key, task)` | Check each eligible task before reserving a wave, including retries. |
+| `validate_candidate(root, state, key, task, patch, approved_hash)` | Check the exact verified bytes before applying them to the integrated head. |
+| `before_publish(state, approved_head)` | Check the reviewed head after target validation and before push. |
+
+Treat state and task dictionaries as read-only. Raise `ValueError` on refusal.
+Default hooks preserve the standard workflow. Operator options include a
+read-only image, home tmpfs, isolated Codex configuration and an explicit
+`nested_bubblewrap` switch. That switch removes Docker's seccomp filter for
+the Operator and increases kernel exposure. Use it only where nested
+Bubblewrap requires it. Verification retains Docker's default filter.
+
+## Durable workflow budget
+
+Set integer fields in `limits` in the project config before planning. Plans
+pin these limits. Zero disables optional ceilings. The defaults for
+`stage_seconds` and `max_bytes` are 3600 and 134217728. Both must be positive.
+They also apply to combined verification.
+
+- `attempts_per_task`, `attempts_per_epic` and `attempts_per_day` count reserved
+  Operator runs, including retries, rejected work and interrupted runs.
+- `attempt_cost_cents` is your estimate for one attempt. Set it above zero
+  to use `epic_budget_cents` or `daily_budget_cents`. These constrain estimated
+  spending. Actual provider charges can differ.
+- `tokens_per_epic` and `tokens_per_day` stop further waves at the threshold
+  or when prior usage is missing. In-flight work can exceed the threshold.
+  Status reports Operator input plus output tokens from Codex JSONL. Cached
+  input is already included. Logs are advisory and cannot establish billing.
+
+The host reserves the full eligible wave before launching it. When a limit
+blocks it, approve fewer tasks in a new plan or wait for the next UTC day for
+a daily limit. Reservations survive failed starts. Daily records share the
+private state directory across epics. Keep run evidence there. Limits cover
+durable dispatch, excluding standalone runners and interactive role sessions.
+
 ## Verification
 
 Run `python3 -B -m unittest discover -s tests -v` for offline regression tests.

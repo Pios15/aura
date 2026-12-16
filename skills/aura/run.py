@@ -2,6 +2,7 @@
 """Run or independently verify one pinned assignment."""
 import argparse
 import io
+import json
 import os
 from pathlib import Path, PurePosixPath
 import re
@@ -29,7 +30,7 @@ UNPACK = """
 """
 WORK = """
     shift
-    codex "$@" --sandbox workspace-write --ask-for-approval never exec - < ../task.txt >&2
+    codex "$@" --sandbox workspace-write --ask-for-approval never exec --json {exec_options} - < ../task.txt >&2
     git add -A
     git diff --cached --binary "$base"
 """
@@ -37,6 +38,32 @@ VERIFY = """
     if test -s ../candidate; then git apply --binary ../candidate; fi
     sh ../approved-verify.sh
 """
+
+
+def token_usage(log):
+    """Codex JSONL events share stderr with diagnostics. Missing events mean unknown usage."""
+    totals = {"input_tokens": 0, "cached_input_tokens": 0, "output_tokens": 0}
+    turns = 0
+    with log.open("rb") as stream:
+        for line in stream:
+            try:
+                event = json.loads(line)
+            except (ValueError, RecursionError):
+                continue
+            if not isinstance(event, dict) or event.get("type") != "turn.completed":
+                continue
+            usage = event.get("usage")
+            if not isinstance(usage, dict):
+                continue
+            if any(type(usage.get(key)) is not int or usage[key] < 0
+                   for key in ("input_tokens", "output_tokens")):
+                continue
+            turns += 1
+            for key in totals:
+                value = usage.get(key, 0)
+                if type(value) is int and value >= 0:
+                    totals[key] += value
+    return totals if turns else None
 
 
 def stage(docker, image, tree, pack, files, script, options, streams, args, settings=None):
@@ -130,10 +157,24 @@ def execute(args):
                 (dest / "assignment.md").write_bytes(data)
                 options = ["--mount", f"type=volume,source={args.auth_volume},target=/codex-home",
                            "--env", "CODEX_HOME=/codex-home"]
+                exec_options = ""
+                if args.read_only_operator:
+                    options.append("--read-only")
+                if args.operator_home_tmpfs:
+                    home = args.operator_home_tmpfs
+                    if not re.fullmatch(r"/home/[a-zA-Z0-9._-]+", home) or Path(home).name in ("", ".", ".."):
+                        raise ValueError("Expected an Operator home directory under /home")
+                    options.extend(["--tmpfs", home + ":rw,nosuid,nodev,size=256m,uid=1000,gid=1000,mode=0700"])
+                if args.nested_bubblewrap:
+                    options.append("--security-opt=seccomp=unconfined")
+                if args.isolated_codex:
+                    exec_options = ("--ignore-user-config --ignore-rules "
+                                    "-c sandbox_workspace_write.network_access=false")
+                work = WORK.format(exec_options=exec_options)
                 partial = dest / "worker-output.partial"
                 with partial.open("wb") as patch, (dest / "worker.log").open("wb") as log:
                     code = stage(docker, image, tree, pack, [("task.txt", io.BytesIO(data))],
-                                 WORK, options, (patch, log), args, settings)
+                                 work, options, (patch, log), args, settings)
                 if code == 125:
                     report["status"] = "container_start_failed"
                     return 75
@@ -166,6 +207,8 @@ def execute(args):
             report["status"] = "passed" if code == 0 else "verification_failed"
             return code
         finally:
+            if (dest / "worker.log").is_file():
+                report["usage"] = token_usage(dest / "worker.log")
             if report["status"] == "running":
                 report["status"] = "interrupted_or_failed"
             save(dest / "result.json", report)
@@ -181,6 +224,11 @@ def main():
     parser.add_argument("--inherit-worker-config", action="store_true",
                         help="Use the container defaults for legacy plans")
     parser.add_argument("--auth-volume")
+    parser.add_argument("--read-only-operator", action="store_true")
+    parser.add_argument("--operator-home-tmpfs")
+    parser.add_argument("--nested-bubblewrap", action="store_true",
+                        help="Use unconfined Docker seccomp for nested Operator Bubblewrap")
+    parser.add_argument("--isolated-codex", action="store_true")
     inputs = parser.add_mutually_exclusive_group(required=True)
     inputs.add_argument("--task", type=Path)
     inputs.add_argument("--verify-patch", type=Path)
