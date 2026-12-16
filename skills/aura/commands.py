@@ -1,0 +1,149 @@
+"""Short commands for projects using the trusted AURA launcher."""
+import argparse
+import importlib.util
+import json
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+
+import issues
+import workflow
+from runtime import digest, local_docker, project_config, state_dir
+
+ISSUE_ACTIONS = {"preview-issues": [], "publish-issues": ["--publish"], "reconcile-issues": []}
+WORKFLOW_ACTIONS = ("plan", "approve", "dispatch", "status", "accept", "reject", "archive", "publish")
+ROLE_ACTIONS = ("coordinator", "reviewer")
+ALIASES = {"run": "dispatch", "preview": "preview-issues", "create-issues": "publish-issues"}
+
+
+def doctor(project):
+    project_config(Path.cwd())
+    for name in ("git", "gh", "docker", "codex"):
+        if not shutil.which(name):
+            raise ValueError(f"Missing tool: {name}")
+    docker = local_docker()
+    subprocess.run([*docker, "image", "inspect", project["image"]], check=True,
+                   stdout=subprocess.DEVNULL, timeout=30)
+    print("Project configuration, host tools, rootless Docker and worker image checked.")
+
+
+def confirm(question):
+    if not sys.stdin.isatty() or input(question + " [y/N] ").strip().lower() not in ("yes", "y"):
+        raise ValueError("Approval cancelled")
+
+
+def review_options(action, root, state, task_id):
+    if action == "publish":
+        if any(task["state"] != "integrated" for task in state["tasks"].values()):
+            raise ValueError("All assignments must be integrated first")
+        subprocess.run(["git", "--no-pager", "-C", str(root / "objects.git"), "diff",
+                        "--no-ext-diff", "--no-textconv", state["base"], state["head"]], check=True)
+        confirm(f"Publish this reviewed change to {state['github']} targeting {state['target']}?")
+        return ["--approved-head", state["head"]]
+    task = state["tasks"][task_id]
+    if task["state"] != "review":
+        raise ValueError("This assignment has no candidate awaiting review")
+    run = root / task["runs"][-1]
+    if action == "review":
+        return [f"Review {run / 'assignment.md'} using evidence in {run} and base repository {root / 'objects.git'}"]
+    patch = (run / "changes.patch").read_bytes()
+    print(patch.decode("utf-8", errors="replace").replace("\x1b", "\\x1b"))
+    confirm(f"Accept this independently reviewed patch for {task_id}?")
+    return [task_id, "--patch-sha256", digest(patch)]
+
+
+def options(args, project):
+    action = args.action
+    if action in ("plan", "preview-issues", "publish-issues"):
+        flags = ["--plan", args.file]
+        if action == "plan":
+            flags.extend(["--image", project["image"]])
+        return flags
+    if action == "approve":
+        if args.slot < 1:
+            raise ValueError("Choose a positive Operator slot")
+        return [args.task, "--volume", project["volume_prefix"] + str(args.slot)]
+    if action == "reject":
+        return [args.task, "--reason", args.reason]
+    if action in ("review", "accept", "publish", "status"):
+        key = f"workflow:{project['github'].lower()}:{args.epic}"
+        root = state_dir() / digest(key.encode())
+        if not (root / "state.json").exists():
+            raise ValueError(f"No plan for epic {args.epic}. Run aura plan {args.epic}.")
+        state = json.loads((root / "state.json").read_text())
+        if action == "status":
+            print(f"Epic {args.epic} · {project['github']}")
+            for name, task in state["tasks"].items():
+                print(f"{name}  {task['state']}  {len(task['runs'])} attempts")
+            usage = workflow.usage_summary(state.get("attempts", []))
+            print(f"{usage['tokens']} tokens · {usage['unknown_usage']} unmetered attempts · "
+                  f"{usage['estimated_cents']} estimated cents")
+            return None
+        return review_options(action, root, state, getattr(args, "task", None))
+    if action in ROLE_ACTIONS:
+        return [args.prompt]
+    return []
+
+
+def parse(argv):
+    parser = argparse.ArgumentParser(prog="aura")
+    subs = parser.add_subparsers(dest="action", required=True)
+    for name in (*ALIASES, "plan", "approve", "status", "review", "accept", "reject",
+                 "publish", "archive", *ROLE_ACTIONS):
+        sub = subs.add_parser(name)
+        if name in ROLE_ACTIONS:
+            sub.add_argument("prompt")
+            continue
+        sub.add_argument("epic", type=int)
+        if name in ("preview", "create-issues", "plan"):
+            sub.add_argument("file", nargs="?", default="plan.json")
+        if name in ("approve", "review", "accept", "reject"):
+            sub.add_argument("task")
+        if name == "approve":
+            sub.add_argument("--slot", type=int, default=1)
+        if name == "reject":
+            sub.add_argument("reason")
+    args = parser.parse_args(argv)
+    args.action = ALIASES.get(args.action, args.action)
+    if getattr(args, "epic", 1) < 1:
+        parser.error("Use a positive epic number")
+    return args
+
+
+def main(argv):
+    try:
+        project = json.loads(Path(".aura/project.json").read_text())
+        if argv == ["doctor"]:
+            return doctor(project)
+        args = parse(argv)
+        adapter = None
+        if project.get("adapter"):
+            path = Path(project["adapter"]).resolve()
+            sys.path.insert(0, str(path.parent))
+            spec = importlib.util.spec_from_file_location("aura_project_adapter", path)
+            adapter = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(adapter)
+            adapter.prepare_host()
+        flags = options(args, project)
+        if flags is None:
+            return
+        if args.action == "review":
+            args.action = "reviewer"
+        args.options = flags
+        args.app_config = None
+        directory = Path(__file__).parent
+        if adapter:
+            return adapter.run_aura(directory, args)
+        if args.action in ROLE_ACTIONS:
+            return subprocess.call([sys.executable, "-B", str(directory / "session.py"), args.action, *flags])
+        if args.action in ISSUE_ACTIONS:
+            sys.argv = ["aura", "--repo", project["github"], "--epic", str(args.epic),
+                        *flags, *ISSUE_ACTIONS[args.action]]
+            return issues.main()
+        if args.action == "plan":
+            flags.extend(["--target", project["target"], "--base", project["target"], "--from-issues"])
+        sys.argv = ["aura", "--github", project["github"], "--epic", str(args.epic), args.action, *flags]
+        return workflow.main()
+    except (OSError, KeyError, ValueError, subprocess.SubprocessError, EOFError) as error:
+        sys.exit(f"AURA: {error}")
