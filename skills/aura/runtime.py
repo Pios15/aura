@@ -105,3 +105,75 @@ def bounded(cmd, source, stdout, stderr, timeout, limit):
         finally:
             if proc.poll() is None:
                 proc.kill()
+
+
+EFFORTS = ("low", "medium", "high", "xhigh", "max", "ultra")
+DISPATCH_DEFAULTS = {"jobs": 2, "retries": 0}
+
+
+def model_options(parser):
+    parser.add_argument("--model")
+    parser.add_argument("--reasoning-effort", choices=EFFORTS)
+
+
+def validate_role(role, values):
+    model = values["model"]
+    if not isinstance(model, str) or not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._-]*", model):
+        raise ValueError(f"Invalid {role} model ID")
+    if values["reasoning_effort"] not in EFFORTS:
+        raise ValueError(f"Invalid {role} reasoning_effort")
+
+
+def project_config(repo):
+    path = repo / ".aura/config.json"
+    config = {
+        "coordinator": {"model": "gpt-6.3-astra", "reasoning_effort": "high"},
+        "operator": {"model": "gpt-6.2-sol", "reasoning_effort": "medium"},
+        "reviewer": {"model": "gpt-6.3-astra", "reasoning_effort": "high"},
+        "dispatch": DISPATCH_DEFAULTS.copy(),
+    }
+    try:
+        custom = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return config
+    except ValueError as error:
+        raise ValueError(f"Invalid {path}: {error}") from error
+    if not isinstance(custom, dict):
+        raise ValueError(f"Expected a JSON object in {path}")
+    for section, values in custom.items():
+        if section not in config or not isinstance(values, dict):
+            raise ValueError(f"Invalid section {section} in {path}")
+        unknown = values.keys() - config[section].keys()
+        if unknown:
+            raise ValueError(f"Unknown {section} settings in {path}: {sorted(unknown)}")
+        config[section].update(values)
+        if section != "dispatch":
+            validate_role(section, config[section])
+    for key, minimum, maximum in (("jobs", 1, 16), ("retries", 0, 5)):
+        value = config["dispatch"][key]
+        if type(value) is not int or not minimum <= value <= maximum:
+            raise ValueError(f"dispatch.{key} must be an integer from {minimum} to {maximum}")
+    return config
+
+
+def role_settings(config, role, args):
+    settings = config[role].copy()
+    for key in settings:
+        override = getattr(args, key)
+        if override is not None:
+            settings[key] = override
+    validate_role(role, settings)
+    return settings
+
+
+def worker_flags(settings):
+    if settings is None:
+        return ["--inherit-worker-config"]
+    return ["--model", settings["model"], "--reasoning-effort", settings["reasoning_effort"]]
+
+
+def codex_flags(settings):
+    if settings is None:
+        return []
+    return ["--model", settings["model"], "-c",
+            "model_reasoning_effort=" + json.dumps(settings["reasoning_effort"])]

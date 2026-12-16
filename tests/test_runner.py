@@ -128,3 +128,18 @@ class RunnerTests(Fixture):
         result = self.worker("--timeout", "1")
         self.assertIn("deadline", result.stderr)
         self.assertFalse((self.root / "out").exists())
+
+    def test_worker_selection_and_fresh_sessions(self):
+        import json
+        self.tool("codex", "#!/bin/sh\necho \"$@\" > \"$HOME/flags\"\ntouch result\n")
+        flags = self.root / "flags"
+        for role in ("coordinator", "reviewer"):
+            result = self.cli("session.py", role, "fixture")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn('gpt-6.3-astra -c model_reasoning_effort="high"', flags.read_text())
+            self.assertEqual("--sandbox read-only" in flags.read_text(), role == "reviewer")
+        result = self.worker()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('gpt-6.2-sol -c model_reasoning_effort="medium"', flags.read_text())
+        report = json.loads((self.root / "out/result.json").read_text())
+        self.assertEqual(report["requested_worker"], {"model": "gpt-6.2-sol", "reasoning_effort": "medium"})

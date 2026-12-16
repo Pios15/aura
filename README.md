@@ -23,6 +23,45 @@ runs in rootless Docker through the Python runner. The **Reviewer** uses the
 AURA review skill in a fresh Codex session to check the Operator's patch and
 verification evidence against the approved assignment.
 
+## Choose models by role
+
+Edit [the example configuration](skills/aura/config.example.json) after copying it
+to `.aura/config.json` at the root of your target checkout. Setup creates this
+file for new projects. Run interactive sessions from that root. Other commands
+use the directory passed to `--repo` (default current directory).
+
+Each role accepts `model` and `reasoning_effort`. Use a level supported by the
+selected model. The file is optional and partial overrides are supported.
+Explicit CLI flags take precedence over project values, then built-in defaults.
+Keep credentials out of this shared file.
+
+`dispatch.jobs` sets parallelism for batches and durable workflows (1–16, default 2).
+`dispatch.retries` sets the durable workflow's additional attempts after Docker
+start failures (0–5, default 0). A plan saves its Operator and dispatch defaults at
+creation. Later edits apply to new plans. Use `dispatch --jobs` or `--retries`
+to override concurrency or retries for one wave.
+
+With the plugin installed, run the session helper from the target checkout.
+Use the installed helper path if the project has no local copy yet.
+
+```sh
+python3 .aura/session.py coordinator "Decompose issue #42 and preview the plan"
+python3 .aura/session.py reviewer "Review /private/run/assignment.md against /private/run/"
+```
+
+By default each command opens a fresh GPT-6.3 Astra session with high reasoning effort.
+The reviewer starts with a read-only sandbox. Invoking a skill in an existing
+chat uses that chat's model. Override either session with `--model` and
+`--reasoning-effort`.
+
+By default new Operators use `gpt-6.2-sol` with medium effort. For harder work append
+`--model gpt-6.2-sol --reasoning-effort high` to `run.py`, `parallel.py`, or
+`workflow.py ... plan`. Check the worker account has access to the selected
+model. Status shows the planned `worker` settings. Each result records
+`requested_worker`, the settings sent to Codex. Check the worker log for
+runtime confirmation when available. Legacy plans inherit container defaults.
+Refresh all helper files together when upgrading.
+
 ## First project
 
 In Codex, ask “Use AURA to set up this repository and smoke-test its worker
@@ -149,7 +188,7 @@ source data. Share a reviewed summary and hashes when raw artifacts are unnecess
 
 ## Durable epic workflow
 
-Copy the five Python helpers from `skills/aura/` together into `.aura/`, or
+Copy the six Python helpers from `skills/aura/` together into `.aura/`, or
 run them directly from a trusted AURA installation. Use an ordered JSON plan.
 Each item needs `id`, `title`, `scope`, `acceptance`, `verification` and optional
 `depends_on` containing earlier IDs. Preview the plan with `issues.py` and

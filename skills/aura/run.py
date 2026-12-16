@@ -12,6 +12,7 @@ import tarfile
 import tempfile
 import uuid
 
+from runtime import codex_flags, model_options, project_config, role_settings
 from runtime import bounded, claims, digest, image_id, local_docker, output, save
 
 # Import the exact Git tree, including export-ignore and export-subst paths.
@@ -27,7 +28,8 @@ UNPACK = """
     git reset -q --hard "$base"
 """
 WORK = """
-    codex --sandbox workspace-write --ask-for-approval never exec - < ../task.txt >&2
+    shift
+    codex "$@" --sandbox workspace-write --ask-for-approval never exec - < ../task.txt >&2
     git add -A
     git diff --cached --binary "$base"
 """
@@ -37,13 +39,13 @@ VERIFY = """
 """
 
 
-def stage(docker, image, tree, pack, files, script, options, streams, args):
+def stage(docker, image, tree, pack, files, script, options, streams, args, settings=None):
     name = "aura-" + uuid.uuid4().hex
     cmd = [*docker, "run", "--rm", "-i", "--name", name, "--pull=never", "--log-driver=none",
            "--user", "1000:1000", "--cap-drop=ALL", "--security-opt=no-new-privileges",
            "--pids-limit=512", "--memory=4g", "--cpus=2",
            "--tmpfs", "/tmp:rw,exec,nosuid,nodev,size=2g,mode=1777", "--env", "TMPDIR=/tmp", *options,
-           "--entrypoint", "timeout", image, "-k", "10", str(args.timeout), "sh", "-eu", "-c", UNPACK + script, "aura", tree]
+           "--entrypoint", "timeout", image, "-k", "10", str(args.timeout), "sh", "-eu", "-c", UNPACK + script, "aura", tree, *codex_flags(settings)]
     with tempfile.TemporaryFile() as payload:
         with tarfile.open(fileobj=payload, mode="w") as archive:
             for filename, stream in [("tree.pack", pack), *files]:
@@ -62,6 +64,9 @@ def stage(docker, image, tree, pack, files, script, options, streams, args):
 
 def execute(args):
     repo = args.repo.resolve(strict=True)
+    settings = None
+    if args.task and not args.inherit_worker_config:
+        settings = role_settings(project_config(repo), "operator", args)
     dest = args.output.resolve()
     if dest.is_relative_to(repo) or min(args.timeout, args.max_bytes) < 1:
         raise ValueError("Use positive limits and a new output directory outside the repository")
@@ -110,7 +115,7 @@ def execute(args):
         dest.mkdir(mode=0o700)
         (dest / "base.txt").write_text(base + "\n")
         report = dict(base=base, tree=tree, policy_base=policy, verifier_sha256=digest(verifier),
-                      image=image, input_sha256=digest(data), operator=os.getuid(), status="running")
+                      image=image, requested_worker=settings, input_sha256=digest(data), operator=os.getuid(), status="running")
         save(dest / "result.json", report)
         try:
             revisions.write((tree + "\n").encode())
@@ -128,7 +133,7 @@ def execute(args):
                 partial = dest / "worker-output.partial"
                 with partial.open("wb") as patch, (dest / "worker.log").open("wb") as log:
                     code = stage(docker, image, tree, pack, [("task.txt", io.BytesIO(data))],
-                                 WORK, options, (patch, log), args)
+                                 WORK, options, (patch, log), args, settings)
                 if code == 125:
                     report["status"] = "container_start_failed"
                     return 75
@@ -172,6 +177,9 @@ def main():
     parser.add_argument("--base", default="HEAD")
     parser.add_argument("--policy-base")
     parser.add_argument("--image", required=True)
+    model_options(parser)
+    parser.add_argument("--inherit-worker-config", action="store_true",
+                        help="Use the container defaults for legacy plans")
     parser.add_argument("--auth-volume")
     inputs = parser.add_mutually_exclusive_group(required=True)
     inputs.add_argument("--task", type=Path)
@@ -180,6 +188,8 @@ def main():
     parser.add_argument("--timeout", type=int, default=3600)
     parser.add_argument("--max-bytes", type=int, default=128 * 1024 * 1024)
     args = parser.parse_args()
+    if args.inherit_worker_config and (args.model is not None or args.reasoning_effort is not None):
+        parser.error("Choose inherited settings or explicit model options")
     def interrupt(signum, frame):
         raise KeyboardInterrupt
     signal.signal(signal.SIGTERM, interrupt)
