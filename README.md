@@ -4,6 +4,59 @@
 setting up isolated workers, coordinating approved assignments, and reviewing
 their results.
 
+## Short commands
+
+In a trusted AURA checkout, put the launcher on your PATH once.
+
+```sh
+mkdir -p ~/.local/bin
+ln -s "$PWD/aura" ~/.local/bin/aura
+```
+
+From a trusted project with a committed `.aura/verify.sh`, add
+`.aura/project.json` with settings like these. Project adapters are optional.
+
+```json
+{
+  "github": "owner/project",
+  "target": "main",
+  "image": "project-aura:local",
+  "volume_prefix": "project-aura-operator-"
+}
+```
+
+Run `aura install` to generate or restore `.aura/aura.lock`. Commit the lock.
+AURA reads the locked helpers from the launcher checkout and verifies their
+digests and policy API offline. Install records local trust for a project's
+optional Python adapter. Review that file and its imports before installing.
+Adapters provide `prepare_host()` and `run_aura(directory, args)` and can use
+the public issue, workflow and role action lists in `commands.py`.
+
+Run `aura doctor` to check the host after building the image and configuring
+the login volumes below. Use `aura verify` for offline integrity checks.
+Use `aura update` for upstream main or `aura update 0.5.0` for a published
+version tag. Review and commit the new lock. `aura rollback` restores the
+previous local lock. The launcher itself follows its trusted checkout.
+
+For epic 42, prepare plan.json and run each step when approved.
+
+```sh
+aura preview 42
+aura create-issues 42
+aura plan 42
+aura approve 42 parser
+aura approve 42 docs --slot 2
+aura run 42
+aura status 42
+aura review 42 parser
+aura accept 42 parser
+```
+
+Repeat review and acceptance for each task. Use `aura publish 42` after
+reviewing the combined result. Acceptance and publication show the diff
+and require interactive confirmation. The launcher supplies the reviewed
+digest to the workflow. Use `aura help` for the command list.
+
 ## Install from a local checkout
 
 Run these commands from the AURA checkout.

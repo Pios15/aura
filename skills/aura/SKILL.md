@@ -57,3 +57,5 @@ or moved target requires a new plan. See the repository README for recovery.
 Use trusted installed helpers when reviewing changes to the project's .aura files.
 
 Use the project’s trusted policy launcher when provided. Review configured limits before planning. Report blocked budgets and missing usage to the owner.
+
+For projects with .aura/project.json, prefer the installed aura command. Use aura help, aura verify and aura doctor. Show users the short commands. Leave interactive patch acceptance and publication to the reviewer.
