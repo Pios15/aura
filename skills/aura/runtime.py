@@ -134,6 +134,7 @@ def project_config(repo):
     path = repo / ".aura/config.json"
     config = {
         "coordinator": {"model": "gpt-6.3-astra", "reasoning_effort": "high"},
+        "simple_operator": {"model": "gpt-6.1-sol", "reasoning_effort": "low"},
         "operator": {"model": "gpt-6.2-sol", "reasoning_effort": "medium"},
         "reviewer": {"model": "gpt-6.3-astra", "reasoning_effort": "high"},
         "dispatch": DISPATCH_DEFAULTS.copy(),
@@ -154,7 +155,7 @@ def project_config(repo):
         if unknown:
             raise ValueError(f"Unknown {section} settings in {path}: {sorted(unknown)}")
         config[section].update(values)
-        if section in ("coordinator", "operator", "reviewer"):
+        if section in ("coordinator", "operator", "simple_operator", "reviewer"):
             validate_role(section, config[section])
     for key, minimum, maximum in (("jobs", 1, 16), ("retries", 0, 5)):
         value = config["dispatch"][key]

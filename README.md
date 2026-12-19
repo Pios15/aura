@@ -57,6 +57,37 @@ reviewing the combined result. Acceptance and publication show the diff
 and require interactive confirmation. The launcher supplies the reviewed
 digest to the workflow. Use `aura help` for the command list.
 
+## Keep small assignments economical
+
+Choose the profile during approval. Issue authors cannot select models.
+For example, use the regular Operator for the parser and the simple Operator
+for documentation. Both use the same project policy and verification.
+
+```sh
+aura plan 42 --tokens 500000
+aura approve 42 parser
+aura approve 42 docs --simple --slot 2
+aura run 42
+aura review 42 parser docs
+```
+
+- Set `simple_operator` in `.aura/config.json` to an economical model available
+  on your account. It defaults to `gpt-6.1-sol` with low effort. The plan
+  pins both profiles. Use `aura plan 42 --model MODEL` to override the regular
+  Operator. Check model availability and pricing with your provider.
+- The positive `--tokens` threshold can tighten a project ceiling. It covers
+  Operator input (including cached tokens) and output. A wave can exceed it.
+  See `aura status 42` before approving a retry. Interactive retries also
+  show usage and ask for confirmation. Automation should present status
+  before requesting human approval.
+- Share one fresh review session across small related candidates on the
+  same base. Inspect each verdict and accept or reject each patch separately.
+- After rejection or failed verification, `aura approve 42 docs --simple --reuse`
+  gives the next Operator the previous patch as an optional untrusted file.
+  AURA checks the base and digest. The new session receives the assignment
+  and current feedback without the previous transcript. Omit `--reuse` to
+  start clean. The full resulting diff still goes through verification.
+
 ## Install from a local checkout
 
 Run these commands from the AURA checkout.

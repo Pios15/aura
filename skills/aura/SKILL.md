@@ -49,7 +49,7 @@ stops on edits. Each new issue references the epic in its body.
 Use workflow.py for durable coordination. Run plan with the reviewed plan,
 base, target and trusted image, and --from-issues for a GitHub-backed epic.
 Record human execution approval with approve for each assignment. Dispatch
-eligible tasks, send each private output directory to a fresh Reviewer, and
+eligible tasks, send private output directories to a fresh Reviewer, and
 accept the exact reviewed patch hash only after human approval. A combined
 check precedes each integration. Dispatch again for the next wave. Use
 publish with the explicitly approved integrated head. An edited GitHub issue
@@ -59,3 +59,12 @@ Use trusted installed helpers when reviewing changes to the project's .aura file
 Use the project’s trusted policy launcher when provided. Review configured limits before planning. Report blocked budgets and missing usage to the owner.
 
 For projects with .aura/project.json, prefer the installed aura command. Use aura help, aura verify and aura doctor. Show users the short commands. Leave interactive patch acceptance and publication to the reviewer.
+
+
+For economical execution, choose `--simple` at approval for straightforward
+work with a supported simple_operator profile. Use `aura plan EPIC --tokens N`
+for a tighter Operator threshold. Before asking for retry approval, show
+`aura status EPIC` usage, remaining threshold and the reason for retry.
+Offer `--reuse` for focused revisions on the same base. Group small related
+candidates using `aura review EPIC TASK OTHER` when they share a base.
+Keep verdicts, patch approvals and combined checks separate for each task.
