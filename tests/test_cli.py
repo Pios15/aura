@@ -55,3 +55,24 @@ class CliTests(Fixture):
         self.assertEqual(result[-1], digest(b"first"))
         with patch("sys.stdin.isatty", return_value=False), self.assertRaises(ValueError):
             review_options("accept", self.root, state, "docs")
+
+    def test_short_budget_and_operator_options(self):
+        plan = options(parse(["plan", "8", "--tokens", "500", "--model", "custom"]), self.project)
+        self.assertEqual(plan[-4:], ["--tokens", "500", "--model", "custom"])
+        args = parse(["approve", "8", "docs", "--simple", "--reuse"])
+        self.assertEqual(options(args, self.project)[-2:], ["--simple", "--reuse"])
+
+    def test_shared_review_requires_distinct_candidates_on_same_base(self):
+        state = dict(tasks={key: dict(state="review", runs=[key], run_base="abc")
+                            for key in ("one", "two")})
+        ids = parse(["review", "8", "one", "two"]).task
+        prompt, = review_options("review", self.root, state, ids)
+        for key in ids:
+            self.assertIn(str(self.root / key / "assignment.md"), prompt)
+        self.assertIn("per assignment", prompt)
+        with self.assertRaises(ValueError):
+            review_options("review", self.root, state, ["one", "one"])
+        for update in (dict(run_base="other"), dict(run_base="abc", state="failed")):
+            state["tasks"]["two"].update(update)
+            with self.assertRaises(ValueError):
+                review_options("review", self.root, state, ids)

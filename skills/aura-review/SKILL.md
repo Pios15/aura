@@ -35,3 +35,8 @@ verdict. A failed verification can leave a complete candidate for diagnosis.
 A worker-output.partial file records incomplete output and cannot be accepted.
 Keep raw logs, task text and patches in private storage. Share findings and
 the reviewed hash after checking them for sensitive information.
+
+
+For a shared review, apply these checks separately to each assignment on
+the same base. Check interactions between patches. Give a separate verdict
+and SHA-256 digest per assignment so each can be accepted independently.

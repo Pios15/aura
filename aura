@@ -24,11 +24,11 @@ HELP = """AURA · run from the project root
 
   aura preview 42            Preview assignments from plan.json
   aura create-issues 42      Create the reviewed GitHub issues
-  aura plan 42               Plan linked assignments
-  aura approve 42 TASK       Approve execution (optional --slot 2)
+  aura plan 42               Plan assignments (optional --tokens 500000)
+  aura approve 42 TASK       Approve execution [--simple] [--slot 2] [--reuse]
   aura run 42                Run approved assignments
   aura status 42             Show assignment progress
-  aura review 42 TASK        Start an independent review
+  aura review 42 TASK...     Review related candidates together
   aura accept 42 TASK        Inspect and confirm the candidate
   aura publish 42            Inspect and confirm the PR
   aura reject 42 TASK REASON

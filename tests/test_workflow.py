@@ -103,3 +103,93 @@ class WorkflowTests(Fixture):
         recovered = self.status()["tasks"]["fixture"]
         self.assertEqual(recovered["state"], "review")
         self.assertEqual(recovered["runs"], task["runs"])
+
+    def efficiency_plan(self, *flags, ok=True):
+        from pathlib import Path
+        plan = self.root / "plan.json"
+        plan.write_text(json.dumps([dict(id="docs", title="docs", scope="demo",
+                                         acceptance="demo", verification="demo")]))
+        (self.repo / ".aura/config.json").write_text(json.dumps({
+            "simple_operator": {"model": "small"}, "limits": {"tokens_per_epic": 100}}))
+        self.tool("codex", """#!/bin/sh
+set -eu
+cat > "$HOME/prompt"
+if test -f ../previous.patch; then
+    git apply ../previous.patch
+    echo revised >> result
+else
+    echo original > result
+fi
+echo '{"type":"turn.completed","usage":{"input_tokens":10,"cached_input_tokens":7,"output_tokens":2}}'
+""")
+        return Path(self.flow("plan", "--plan", plan, "--image", "fixture", "--target", "main",
+                              *flags, ok=ok))
+
+    def test_epic_threshold_and_retry_usage(self):
+        for limit in ("0", "-1", "101"):
+            self.efficiency_plan("--tokens", limit, ok=False)
+        self.efficiency_plan("--tokens", "12")
+        self.flow("approve", "docs", "--volume", "test")
+        self.flow("dispatch")
+        self.flow("reject", "docs", "--reason", "fix")
+        output = self.flow("approve", "docs", "--volume", "test", ok=False)
+        self.assertIn("12 tokens (7 cached input)", output)
+        self.assertIn("0 remaining", output)
+        self.assertEqual(self.status()["tasks"]["docs"]["state"], "rejected")
+
+    def test_reuse_and_pinned_model_through_integration(self):
+        root = self.efficiency_plan()
+        approve = ("approve", "docs", "--volume", "test", "--simple")
+        self.flow(*approve, "--reuse", ok=False)
+        self.flow(*approve)
+        self.flow("dispatch")
+        self.flow("reject", "docs", "--reason", "fix")
+        self.flow(*approve, "--reuse")
+        self.flow("dispatch")
+        task = self.status()["tasks"]["docs"]
+        run = root / task["runs"][-1]
+        report = json.loads((run / "result.json").read_text())
+        self.assertEqual(report["requested_worker"], dict(model="small", reasoning_effort="low"))
+        self.assertEqual(report["reference_sha256"], task["reuse"]["sha256"])
+        self.assertIn("fix", (self.root / "prompt").read_text())
+        self.assertIn("+original\n+revised", (run / "changes.patch").read_text())
+        self.flow("accept", "docs", "--patch-sha256", report["patch_sha256"])
+        self.assertEqual(self.status()["tasks"]["docs"]["state"], "integrated")
+
+    def test_changed_reference_never_reaches_operator(self):
+        root = self.efficiency_plan()
+        approve = ("approve", "docs", "--volume", "test")
+        self.flow(*approve)
+        self.flow("dispatch")
+        self.flow("reject", "docs", "--reason", "fix")
+        self.flow(*approve, "--reuse")
+        first = self.status()["tasks"]["docs"]["runs"][0]
+        (root / first / "changes.patch").write_text("replacement")
+        self.flow("dispatch", ok=False)
+        self.assertNotIn("previous.patch", (self.root / "prompt").read_text())
+        self.assertEqual(self.status()["tasks"]["docs"]["state"], "failed")
+
+    def test_interactive_retry_shows_usage_before_declining(self):
+        import subprocess
+        import sys
+        from test_runner import SRC
+        self.efficiency_plan()
+        self.flow("approve", "docs", "--volume", "test")
+        self.flow("dispatch")
+        self.flow("reject", "docs", "--reason", "fix")
+        result = subprocess.run(
+            [sys.executable, "-B", SRC / "workflow.py", "--github", "owner/project",
+             "--epic", "8", "approve", "docs", "--volume", "test", "--interactive"],
+            input="n\n", text=True, capture_output=True, cwd=self.repo, env=self.env)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertLess(result.stdout.index("88 remaining"), result.stdout.index("Approve attempt 2"))
+        self.assertEqual(self.status()["tasks"]["docs"]["state"], "rejected")
+
+    def test_changed_task_model_invalidates_approval(self):
+        root = self.efficiency_plan()
+        self.flow("approve", "docs", "--volume", "test", "--simple")
+        state = self.status()
+        state["tasks"]["docs"]["worker"]["model"] = "changed"
+        (root / "state.json").write_text(json.dumps(state))
+        self.flow("dispatch", ok=False)
+        self.assertEqual(self.status()["tasks"]["docs"]["runs"], [])

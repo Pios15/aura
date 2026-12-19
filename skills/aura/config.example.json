@@ -1,5 +1,6 @@
 {
   "coordinator": {"model": "gpt-6.3-astra", "reasoning_effort": "high"},
+  "simple_operator": {"model": "gpt-6.1-sol", "reasoning_effort": "low"},
   "operator": {"model": "gpt-6.2-sol", "reasoning_effort": "medium"},
   "reviewer": {"model": "gpt-6.3-astra", "reasoning_effort": "high"},
   "dispatch": {"jobs": 2, "retries": 0},

@@ -41,12 +41,27 @@ def review_options(action, root, state, task_id):
                         "--no-ext-diff", "--no-textconv", state["base"], state["head"]], check=True)
         confirm(f"Publish this reviewed change to {state['github']} targeting {state['target']}?")
         return ["--approved-head", state["head"]]
+    if action == "review":
+        ids = [task_id] if isinstance(task_id, str) else task_id
+        if len(set(ids)) != len(ids):
+            raise ValueError("Choose distinct assignments")
+        runs = []
+        bases = set()
+        for key in ids:
+            task = state["tasks"][key]
+            if task["state"] != "review":
+                raise ValueError(f"{key} has no candidate awaiting review")
+            bases.add(task["run_base"])
+            run = root / task["runs"][-1]
+            runs.append(f"{key}: {run / 'assignment.md'} with evidence in {run}")
+        if len(bases) != 1:
+            raise ValueError("Review different bases separately")
+        return [f"Review against {root / 'objects.git'}. Check interactions and report a separate "
+                "verdict and patch SHA-256 per assignment.\n" + "\n".join(runs)]
     task = state["tasks"][task_id]
     if task["state"] != "review":
         raise ValueError("This assignment has no candidate awaiting review")
     run = root / task["runs"][-1]
-    if action == "review":
-        return [f"Review {run / 'assignment.md'} using evidence in {run} and base repository {root / 'objects.git'}"]
     patch = (run / "changes.patch").read_bytes()
     print(patch.decode("utf-8", errors="replace").replace("\x1b", "\\x1b"))
     confirm(f"Accept this independently reviewed patch for {task_id}?")
@@ -59,11 +74,20 @@ def options(args, project):
         flags = ["--plan", args.file]
         if action == "plan":
             flags.extend(["--image", project["image"]])
+            if args.tokens is not None:
+                flags.extend(["--tokens", str(args.tokens)])
+            if args.model:
+                flags.extend(["--model", args.model])
         return flags
     if action == "approve":
         if args.slot < 1:
             raise ValueError("Choose a positive Operator slot")
-        return [args.task, "--volume", project["volume_prefix"] + str(args.slot)]
+        flags = [args.task, "--volume", project["volume_prefix"] + str(args.slot)]
+        if args.simple:
+            flags.append("--simple")
+        if args.reuse:
+            flags.append("--reuse")
+        return flags
     if action == "reject":
         return [args.task, "--reason", args.reason]
     if action in ("review", "accept", "publish", "status"):
@@ -76,9 +100,7 @@ def options(args, project):
             print(f"Epic {args.epic} · {project['github']}")
             for name, task in state["tasks"].items():
                 print(f"{name}  {task['state']}  {len(task['runs'])} attempts")
-            usage = workflow.usage_summary(state.get("attempts", []))
-            print(f"{usage['tokens']} tokens · {usage['unknown_usage']} unmetered attempts · "
-                  f"{usage['estimated_cents']} estimated cents")
+            workflow.show_usage(state)
             return None
         return review_options(action, root, state, getattr(args, "task", None))
     if action in ROLE_ACTIONS:
@@ -98,10 +120,17 @@ def parse(argv):
         sub.add_argument("epic", type=int)
         if name in ("preview", "create-issues", "plan"):
             sub.add_argument("file", nargs="?", default="plan.json")
-        if name in ("approve", "review", "accept", "reject"):
+        if name == "plan":
+            sub.add_argument("--tokens", type=int)
+            sub.add_argument("--model")
+        if name == "review":
+            sub.add_argument("task", nargs="+")
+        if name in ("approve", "accept", "reject"):
             sub.add_argument("task")
         if name == "approve":
             sub.add_argument("--slot", type=int, default=1)
+            sub.add_argument("--simple", action="store_true")
+            sub.add_argument("--reuse", action="store_true")
         if name == "reject":
             sub.add_argument("reason")
     args = parser.parse_args(argv)
@@ -130,6 +159,8 @@ def main(argv):
             return
         if args.action == "review":
             args.action = "reviewer"
+        if args.action == "approve" and sys.stdin.isatty():
+            flags.append("--interactive")
         args.options = flags
         args.app_config = None
         directory = Path(__file__).parent
