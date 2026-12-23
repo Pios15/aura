@@ -16,18 +16,19 @@ favorable verdict to exercise the protocol. There are no live PRs.
 
 ## Example run
 
-Three repetitions on Linux with Python 3.12.3, using engine `f22c9be`,
-gave the following counts. Timing includes planning, approval, orchestration
+Three repetitions on Linux with Python 3.12.3 using the parallel wave
+implementation gave the following counts. Timing includes planning, approval, orchestration
 and subprocess startup. The machine was not dedicated to benchmarking.
 
 | Strategy | Operator calls | Reviewer sessions | Verifier calls | Assignment bytes | Median wall time |
 |---|---:|---:|---:|---:|---:|
-| One coherent assignment | 1 | 1 | 2 | 189 | 0.842 s |
-| Three serial assignments | 3 | 3 | 6 | 633 | 2.145 s |
-| Two parallel, shared review, then dependent work | 3 | 2 | 6 | 633 | 2.008 s |
+| One coherent assignment | 1 | 1 | 2 | 189 | 0.889 s |
+| Three serial assignments | 3 | 3 | 6 | 633 | 2.136 s |
+| Guided parallel with shared review | 3 | 2 | 6 | 633 | 2.042 s |
+| Unattended parallel with shared review | 3 | 2 | 6 | 633 | 1.702 s |
 
-The serial and single cases use unattended execution. The shared case uses
-the guided engine commands with scripted approvals. Each candidate gets
+The single, serial and auto-shared cases use unattended execution. The
+shared case uses guided engine commands with scripted approvals. Each candidate gets
 a verification run and each combined commit gets another. Shared review
 saves one session here. Assignment bytes measure the rendered assignment
 files, excluding repository reads, model prompts and review logs.

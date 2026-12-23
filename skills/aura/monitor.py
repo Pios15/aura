@@ -78,7 +78,8 @@ def snapshot(root, state, now=None):
     if grant:
         status = grant.get("outcome", "completed" if grant.get("completed") else "interrupted")
         session = dict(id=grant["id"], status="running" if active else status,
-                       started=grant["started"], draft=grant["draft"])
+                       started=grant["started"], draft=grant["draft"], jobs=grant.get("jobs", 1),
+                       shared_review=grant.get("shared_review", False))
         if active and autonomy.cancel_path(root, grant["id"]).exists():
             session["status"] = "cancelling"
         if grant.get("expires"):
@@ -120,7 +121,7 @@ def render(data):
     if session:
         left = session.get("remaining_seconds")
         remaining = f" · {left}s remaining" if left is not None else ""
-        lines.append(f"Autonomy {session['status']}{remaining}")
+        lines.append(f"Autonomy {session['status']}{remaining} · up to {session['jobs']} concurrent")
     for key, task in data["tasks"].items():
         parts = [key, task["stage"], f"{task['attempts']} attempts"]
         if task["verdict"]:

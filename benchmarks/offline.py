@@ -88,7 +88,8 @@ def run_case(strategy):
                     approval = state()["tasks"][key]["review"]["candidate"]["patch_sha256"]
                     flow("accept", key, "--patch-sha256", approval)
         else:
-            flow("auto", "--target", "main", "--hours", "0.1",
+            options = ["--jobs", "2", "--shared-review"] if strategy == "auto-shared" else []
+            flow("auto", *options, "--target", "main", "--hours", "0.1",
                  "--allow", "vocabulary.txt", "--allow", "selection.txt", "--allow", "editor.txt")
         elapsed = time.monotonic() - start
         final = state()
@@ -116,7 +117,7 @@ def run_case(strategy):
 def compare(repeat):
     rows = []
     trees = set()
-    for strategy in ("single", "serial", "shared"):
+    for strategy in ("single", "serial", "shared", "auto-shared"):
         samples = []
         first = None
         for _ in range(repeat):

@@ -87,6 +87,10 @@ def options(args, project):
         flags = ["--hours", str(args.hours), "--target", project["target"]]
         for path in args.allow:
             flags.extend(["--allow", path])
+        if action == "auto":
+            flags.extend(["--jobs", str(args.jobs)])
+            if args.shared_review:
+                flags.append("--shared-review")
         if args.correct_once:
             flags.append("--correct-once")
         if args.draft:

@@ -11,7 +11,11 @@ def grant_options(auto, action):
     auto.add_argument("--allow", action="append", required=True)
     auto.add_argument("--correct-once", action="store_true")
     auto.add_argument("--draft", action="store_true")
-    if action == "do":
+    if action == "auto":
+        auto.add_argument("--jobs", type=int, default=1)
+        auto.add_argument("--shared-review", action="store_true")
+    else:
+        auto.set_defaults(jobs=1, shared_review=False)
         auto.add_argument("--simple", action="store_true")
         auto.add_argument("--tokens", type=int)
         auto.add_argument("--title", help="Public commit and PR title")

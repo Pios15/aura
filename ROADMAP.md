@@ -10,8 +10,8 @@ It schedules ready assignments in waves, detects stale issue revisions, retains
 attempts, and requires verified combined commits before releasing dependent work.
 The [guide](docs/guide.md) covers interruption recovery and PR publication.
 
-The experimental [unattended workflow](docs/autonomy.md) processes scoped
-work serially under the default policy. It requires a fresh recorded review
+The experimental [unattended workflow](docs/autonomy.md) defaults to one
+Operator and supports explicit parallel waves under the default policy. It requires a fresh recorded review
 before integration and can publish a draft PR under an explicit grant.
 Before a stable release, validate container cleanup, live provider behavior,
 interrupted publication and custom policy support on independent projects.

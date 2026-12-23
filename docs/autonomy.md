@@ -41,9 +41,18 @@ blocked or expired. Keep the host awake and the process running. Use
 blockers. Use Ctrl-C to interrupt. Inspect state and remote effects before
 authorizing a new invocation.
 
-- AURA processes one assignment at a time in plan order. A blocked task
-  prevents its dependents and final publication. Other independent tasks
-  can continue. Approved work can run on a newly verified integrated head.
+- AURA defaults to one assignment at a time. For an approved parallel plan
+  add `--jobs 2` to `auto`. This cannot exceed the plan's pinned concurrency.
+  Only ready assignments with distinct login volumes can run together.
+  Reservation checks cover the whole selected wave. A blocked task prevents
+  its dependents and final publication. Other independent tasks can continue.
+  Unapproved tasks are never launched.
+- Add `--shared-review` with two or more jobs to review same-base candidates
+  in one independent session. Each verdict and patch hash is checked separately.
+  Corrections get a new review. Integration remains serial in plan order,
+  with a combined check for each candidate before releasing dependencies.
+  A conflict or failed combined check leaves the previous verified head intact.
+  Approved work can run on a newly verified integrated head.
 - `--correct-once` authorizes one additional Operator per task per invocation
   only for a verified candidate with a changes-requested review on the
   current base. It reuses the patch and findings, rechecks budgets and

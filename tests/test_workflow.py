@@ -380,3 +380,48 @@ echo '{"type":"turn.completed","usage":{"input_tokens":10,"cached_input_tokens":
             path.write_text(json.dumps(state))
             self.flow("dispatch", ok=False)
             self.assertFalse(self.status()["tasks"]["docs"]["runs"])
+
+    def test_parallel_auto_checks_budget_and_integrates_before_dependent_work(self):
+        import subprocess
+        plan = self.root / "plan.json"
+        task = dict(id="left", title="left", scope="test", acceptance="test", verification="test")
+        plan.write_text(json.dumps([task, dict(task, id="right", title="right"),
+                                    dict(task, id="final", title="final", depends_on=["left", "right"])]))
+        (self.repo / ".aura/config.json").write_text(json.dumps({
+            "dispatch": {"jobs": 2}, "limits": {"attempts_per_epic": 3}}))
+        self.tool("codex", """#!/bin/sh
+set -eu
+read -r name
+cat >/dev/null
+if test "$name" = final; then
+    cat result right > final
+else
+    touch "$HOME/$name.started"
+    i=0
+    until test -f "$HOME/left.started" && test -f "$HOME/right.started"; do
+        i=$((i + 1))
+        if test "$i" -gt 200; then exit 7; fi
+        sleep 0.02
+    done
+    if test "$name" = left; then echo left > result; else echo right > right; fi
+fi
+""")
+        (self.repo / ".aura/verify.sh").write_text("test -f result || test -f right\n")
+        subprocess.run(["git", "commit", "-qam", "independent verifier"], check=True, env=self.env, cwd=self.repo)
+        self.flow("plan", "--plan", plan, "--image", "fixture", "--target", "main")
+        for key in ("left", "right", "final"):
+            self.flow("approve", key, "--volume", key + "-vol")
+        flags = ("auto", "--target", "main", "--hours", "1", "--allow", "result",
+                 "--allow", "right", "--allow", "final", "--shared-review")
+        self.flow(*flags, "--jobs", "3", ok=False)
+        self.assertFalse((self.root / "left.started").exists())
+        self.flow(*flags, "--jobs", "2")
+        state = self.status()
+        left, right, final = state["tasks"].values()
+        self.assertEqual(left["run_base"], right["run_base"])
+        self.assertEqual(left["review"]["session"], right["review"]["session"])
+        self.assertNotEqual(right["review"]["session"], final["review"]["session"])
+        self.assertEqual(final["run_base"], right["commit"])
+        self.assertEqual(final["commit"], state["head"])
+        self.assertEqual(state["usage"]["attempts"], 3)
+        self.assertEqual(state["reviewer_usage"]["sessions"], 2)

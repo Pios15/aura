@@ -18,6 +18,7 @@ import codex_provider
 import ledger
 import publication
 import reviews
+import scheduler
 import workflow_cli
 from contracts import AttemptResult, Decision, STATE_VERSION, load_state, read_result
 from issues import github, requests
@@ -323,7 +324,7 @@ def dispatch(root, state, jobs, retries, save_state, lease, policy=DEFAULT, *, o
     queue = []
     volumes = set()
     for key, task in state["tasks"].items():
-        if only and key != only:
+        if only is not None and key not in only:
             continue
         if task["state"] == "running":
             recover_task(root, state, task, policy)
@@ -365,7 +366,11 @@ def dispatch(root, state, jobs, retries, save_state, lease, policy=DEFAULT, *, o
             def invoke(cmd):
                 autonomy.checkpoint(root, grant)
                 return run_child(cmd, lease)
-            results = (map if only else pool.map)(invoke, [cmd for _, _, cmd in work])
+            commands = [cmd for _, _, cmd in work]
+            if grant:
+                results = scheduler.run_wave(commands, lease, lambda: autonomy.checkpoint(root, grant))
+            else:
+                results = pool.map(invoke, commands)
             for (key, task, _), code in zip(work, results):
                 report = root / task["runs"][-1] / "result.json"
                 try:
@@ -533,13 +538,15 @@ def autonomous(root, state, args, policy, persist, lease, until, session):
     if state["target"] != args.target:
         raise ValueError("Configured target differs from planned target")
     tasks = state["tasks"]
-    if any(t["state"] not in ("approved", "review", "integrated", "running") for t in tasks.values()):
-        raise ValueError("Authorize each task first. Failed or rejected work needs fresh approval.")
+    if not 1 <= args.jobs <= state.get("dispatch", DISPATCH_DEFAULTS)["jobs"]:
+        raise ValueError("Choose positive concurrency within the plan's pinned jobs limit")
+    if args.shared_review and args.jobs < 2:
+        raise ValueError("Shared review requires a parallel wave")
     expires = datetime.now(timezone.utc) + timedelta(seconds=until - time.monotonic())
-    grant = dict(id=session, uid=os.getuid(), started=now(), hours=args.hours, expires=expires.isoformat(),
+    grant = dict(id=session, jobs=args.jobs, shared_review=args.shared_review, uid=os.getuid(), started=now(), hours=args.hours, expires=expires.isoformat(),
                  github=state["github"], target=state["target"], epic=state["epic"],
                  paths=args.allow, draft=args.draft, correct_once=args.correct_once, base=state["base"], head=state["head"],
-                 approvals={key: t["approval"] for key, t in tasks.items()})
+                 approvals={key: t["approval"] for key, t in tasks.items() if "approval" in t})
     with autonomy.session_lease(root, session):
         state.setdefault("grants", []).append(grant)
         persist()
@@ -565,64 +572,112 @@ def autonomous(root, state, args, policy, persist, lease, until, session):
     return 0
 
 
+def prepare_correction(root, state, key, policy, grant):
+    task = state["tasks"][key]
+    record = task["review"]
+    ref, _ = approved_candidate(root, state, task, policy)
+    if record["candidate"] != asdict(ref) or ref.base != state["head"]:
+        raise ValueError("Stale correction request")
+    # Prepare on a copy so a veto leaves the prior review intact.
+    revised = dict(task, state="rejected", reason=record["findings"])
+    options = argparse.Namespace(volume=task["volume"], simple="worker" in task,
+                                 reuse=True, interactive=False, id=key)
+    approve_task(root, state, revised, options, policy)
+    task.update(revised)
+    task.pop("review", None)
+    grant.setdefault("corrections", {})[key] = task["approval"]
+
+
 def execute_grant(root, state, args, policy, persist, lease, until, grant):
     tasks = state["tasks"]
     repo = root / "objects.git"
-    for key, task in tasks.items():
+    failures = (OSError, ValueError, subprocess.SubprocessError)
+
+    def park(keys, error):
+        if (root / "reservation.json").exists():
+            raise ValueError("Interrupted reservation. Run recover first.") from error
+        for key in keys:
+            tasks[key]["blocked"] = str(error)
+            print(key, "blocked", ascii(str(error)), flush=True)
+        persist()
+
+    def launch(keys):
+        if not keys:
+            return
+        print(", ".join(keys), "dispatch", flush=True)
+        try:
+            dispatch(root, state, args.jobs, 0, persist, lease, policy,
+                     only=set(keys), grant=grant, until=until)
+        except failures as error:
+            park(keys, error)
+
+    def assess(keys):
+        for group in scheduler.review_groups(tasks, keys, args.shared_review):
+            autonomy.checkpoint(root, grant)
+            try:
+                review_tasks(root, state, group, policy, persist)
+            except failures as error:
+                park(group, error)
+
+    for wave in scheduler.waves(tasks, args.jobs):
         if time.monotonic() >= until:
             raise autonomy.Expired()
-        task.pop("blocked", None)
-        if task["state"] == "integrated":
-            continue
-        if any(tasks[dep]["state"] != "integrated" for dep in task["depends"]):
-            task["blocked"] = "Waiting for prerequisites"
-            persist()
-            continue
-        try:
-            if task["approval"] != approval(state, task, policy):
-                raise ValueError("Execution approval changed")
-            for attempt in range(2 if args.correct_once else 1):
-                if task["state"] in ("approved", "running"):
-                    print(key, "dispatch", flush=True)
-                    dispatch(root, state, 1, 0, persist, lease, policy, only=key, grant=grant, until=until)
+        pending = []
+        for key in wave:
+            task = tasks[key]
+            task.pop("blocked", None)
+            try:
+                if task["approval"] != approval(state, task, policy):
+                    raise ValueError("Execution approval changed")
+                if task["state"] == "running":
+                    recover_task(root, state, task, policy)
+                    persist()
+                if task["state"] == "approved":
+                    current(task, state, policy)
+                    pending.append(key)
+            except failures as error:
+                park([key], error)
+        launch(pending)
+        assess(wave)
+
+        # Corrections use the original base and finish before the first
+        # integration in this wave. Repeated corrections are never implicit.
+        for key in wave:
+            task = tasks[key]
+            if (args.correct_once and not task.get("blocked")
+                    and task.get("review", {}).get("verdict") == "changes_requested"):
+                try:
+                    prepare_correction(root, state, key, policy, grant)
+                    persist()
+                except failures as error:
+                    park([key], error)
+                    continue
+                launch([key])
+                assess([key])
+
+        for key in wave:
+            task = tasks[key]
+            if task.get("blocked"):
+                continue
+            try:
                 if task["state"] == "failed":
                     report = root / task["runs"][-1] / "result.json"
                     if report.exists() and json.loads(report.read_bytes()).get("status") == "scope_blocked":
                         raise ValueError("Candidate outside authorized scope")
-                if task["state"] != "review":
+                if task["state"] != "review" or not task.get("review"):
                     raise ValueError("Execution incomplete. Inspect run evidence.")
-                autonomy.checkpoint(root, grant)
-                if not task.get("review"):
-                    review_tasks(root, state, [key], policy, persist)
                 record = task["review"]
-                if record["verdict"] != "changes_requested" or attempt or not args.correct_once:
-                    break
-                ref, _ = approved_candidate(root, state, task, policy)
-                if record["candidate"] != asdict(ref) or ref.base != state["head"]:
-                    raise ValueError("Stale correction request")
-                # Prepare on a copy so a veto leaves the prior review intact.
-                revised = dict(task, state="rejected", reason=record["findings"])
-                options = argparse.Namespace(volume=task["volume"], simple="worker" in task,
-                                             reuse=True, interactive=False, id=key)
-                approve_task(root, state, revised, options, policy)
-                task.update(revised)
-                task.pop("review", None)
-                grant.setdefault("corrections", {})[key] = task["approval"]
+                if record["verdict"] != "approved":
+                    raise ValueError("Reviewer " + record["verdict"])
+                task["stage"] = "combined_verification"
                 persist()
-            if record["verdict"] != "approved":
-                raise ValueError("Reviewer " + record["verdict"])
-            task["stage"] = "combined_verification"
+                integrate(root, state, key, task, record["candidate"]["patch_sha256"], policy,
+                          grant=grant, until=until, lease=lease)
+                print(key, "integrated", flush=True)
+            except failures as error:
+                park([key], error)
+            task.pop("stage", None)
             persist()
-            integrate(root, state, key, task, record["candidate"]["patch_sha256"], policy,
-                      grant=grant, until=until, lease=lease)
-            print(key, "integrated", flush=True)
-        except (OSError, ValueError, subprocess.SubprocessError) as error:
-            if (root / "reservation.json").exists():
-                raise ValueError("Interrupted reservation. Run recover first.") from error
-            task["blocked"] = str(error)
-            print(key, "blocked", ascii(str(error)), flush=True)
-        task.pop("stage", None)
-        persist()
     if any(t["state"] != "integrated" for t in tasks.values()):
         raise ValueError("Some assignments need attention. Publication withheld.")
     if args.draft:

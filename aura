@@ -23,7 +23,8 @@ HELP = """AURA · run from the project root
   aura rollback              Restore the previous lock
 
   aura do 'OBJECTIVE' --hours 4 --allow FILE [--simple] [--draft]
-  aura auto 42 --hours 4 --allow FILE [--correct-once] [--draft]
+  aura auto 42 --hours 4 --allow FILE [--jobs 2 --shared-review]
+                             [--correct-once] [--draft]
                              Run approved work under the default policy
 
   aura preview 42            Preview assignments from plan.json
