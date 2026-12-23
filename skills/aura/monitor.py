@@ -7,23 +7,41 @@ import time
 import autonomy
 
 
-def usage_summary(attempts):
+def summarize(reports):
     tokens = cached = unknown = 0
-    for attempt in attempts:
+    for usage in reports:
         try:
-            report = json.loads(Path(attempt["result"]).read_bytes())
-            usage = report["usage"]
             inputs, outputs = usage["input_tokens"], usage["output_tokens"]
             reused = usage.get("cached_input_tokens", 0)
             if any(type(n) is not int or n < 0 for n in (inputs, outputs, reused)):
                 raise ValueError("Invalid token usage")
-        except (FileNotFoundError, ValueError, KeyError, TypeError):
+        except (ValueError, KeyError, TypeError):
             unknown += 1
         else:
             cached += reused
             tokens += inputs + outputs
+    return dict(tokens=tokens, cached_input_tokens=cached, unknown_usage=unknown)
+
+
+def usage_summary(attempts):
+    def reports():
+        for attempt in attempts:
+            try:
+                yield json.loads(Path(attempt["result"]).read_bytes())["usage"]
+            except (FileNotFoundError, ValueError, KeyError, TypeError):
+                yield None
+
     return dict(attempts=len(attempts), estimated_cents=sum(a["cents"] for a in attempts),
-                tokens=tokens, cached_input_tokens=cached, unknown_usage=unknown)
+                **summarize(reports()))
+
+
+def reviewer_usage(state):
+    sessions = {entry["id"]: entry.get("usage") for entry in state.get("review_sessions", [])}
+    # Prior releases kept a verdict per assignment. One shared review counts once.
+    for task in state["tasks"].values():
+        for record in task.get("reviews", []):
+            sessions.setdefault(record["session"], None)
+    return dict(sessions=len(sessions), **summarize(sessions.values()))
 
 
 def next_action(task, active, waiting):
@@ -90,7 +108,7 @@ def snapshot(root, state, now=None):
     return dict(schema=1, reservation_pending=(root / "reservation.json").exists(), github=state["github"], epic=state["epic"], head=state["head"],
                 target=state["target"], session=session, active=active, tasks=tasks,
                 publication=pub.get("url"), publication_pending=bool(pub and not pub.get("url")),
-                usage=usage_summary(state.get("attempts", [])),
+                usage=usage_summary(state.get("attempts", [])), reviewer_usage=reviewer_usage(state),
                 token_threshold=state.get("limits", {}).get("tokens_per_epic", 0))
 
 
@@ -123,6 +141,10 @@ def render(data):
         remaining = max(0, data["token_threshold"] - usage["tokens"])
         lines.append("Further waves blocked by missing usage" if usage["unknown_usage"]
                      else f"{remaining:,} remaining before next wave check")
+    reviews = data["reviewer_usage"]
+    if reviews["sessions"]:
+        lines.append(f"Reviewers {reviews['tokens']:,} tokens · {reviews['cached_input_tokens']:,} cached input"
+                     f" · {reviews['sessions']} sessions · {reviews['unknown_usage']} unmetered")
     if data["publication"]:
         lines.append(data["publication"])
     elif data["publication_pending"]:

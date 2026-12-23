@@ -16,7 +16,8 @@ import time
 
 import autonomy
 
-from runtime import codex_flags, model_options, project_config, role_settings
+from codex_provider import operator_command, token_usage
+from runtime import model_options, project_config, role_settings
 from runtime import bounded, claims, digest, image_id, local_docker, output, save
 
 # Import the exact Git tree, including export-ignore and export-subst paths.
@@ -33,7 +34,7 @@ UNPACK = """
 """
 WORK = """
     shift
-    codex "$@" --sandbox workspace-write --ask-for-approval never exec --json {exec_options} - < ../task.txt >&2
+    "$@" < ../task.txt >&2
     git add -A
     git diff --cached --binary "$base"
 """
@@ -43,37 +44,11 @@ VERIFY = """
 """
 
 
-def token_usage(log):
-    """Codex JSONL events share stderr with diagnostics. Missing events mean unknown usage."""
-    totals = {"input_tokens": 0, "cached_input_tokens": 0, "output_tokens": 0}
-    turns = 0
-    with log.open("rb") as stream:
-        for line in stream:
-            try:
-                event = json.loads(line)
-            except (ValueError, RecursionError):
-                continue
-            if not isinstance(event, dict) or event.get("type") != "turn.completed":
-                continue
-            usage = event.get("usage")
-            if not isinstance(usage, dict):
-                continue
-            if any(type(usage.get(key)) is not int or usage[key] < 0
-                   for key in ("input_tokens", "output_tokens")):
-                continue
-            turns += 1
-            for key in totals:
-                value = usage.get(key, 0)
-                if type(value) is int and value >= 0:
-                    totals[key] += value
-    return totals if turns else None
-
-
 class LaunchFailed(Exception):
     """Docker failed to create the container. No start was requested."""
 
 
-def stage(docker, image, tree, pack, files, script, options, streams, args, settings=None):
+def stage(docker, image, tree, pack, files, script, options, streams, args, command=()):
     if args.until is not None:
         args.timeout = min(args.timeout, int(args.until - time.monotonic()))
         if args.timeout < 1:
@@ -83,7 +58,7 @@ def stage(docker, image, tree, pack, files, script, options, streams, args, sett
            "--user", "1000:1000", "--cap-drop=ALL", "--security-opt=no-new-privileges",
            "--pids-limit=512", "--memory=4g", "--cpus=2",
            "--tmpfs", "/tmp:rw,exec,nosuid,nodev,size=2g,mode=1777", "--env", "TMPDIR=/tmp", *options,
-           "--entrypoint", "timeout", image, "-k", "10", str(args.timeout), "sh", "-eu", "-c", UNPACK + script, "aura", tree, *codex_flags(settings)]
+           "--entrypoint", "timeout", image, "-k", "10", str(args.timeout), "sh", "-eu", "-c", UNPACK + script, "aura", tree, *command]
     with tempfile.TemporaryFile() as payload:
         with tarfile.open(fileobj=payload, mode="w") as archive:
             for filename, stream in [("tree.pack", pack), *files]:
@@ -93,7 +68,7 @@ def stage(docker, image, tree, pack, files, script, options, streams, args, sett
                 archive.addfile(item, stream)
         payload.seek(0)
         try:
-            if script != VERIFY:
+            if command:
                 # A failed create cannot have executed the Operator. A failed
                 # start/attach is ambiguous, even when its exit code is 125.
                 create = [*docker, "create", *cmd[len(docker) + 1:]]
@@ -202,7 +177,6 @@ def execute(args):
                 files.append(("task.txt", io.BytesIO(data)))
                 options = ["--mount", f"type=volume,source={args.auth_volume},target=/codex-home",
                            "--env", "CODEX_HOME=/codex-home"]
-                exec_options = ""
                 if args.read_only_operator:
                     options.append("--read-only")
                 if args.operator_home_tmpfs:
@@ -212,17 +186,14 @@ def execute(args):
                     options.extend(["--tmpfs", home + ":rw,nosuid,nodev,size=256m,uid=1000,gid=1000,mode=0700"])
                 if args.nested_bubblewrap:
                     options.append("--security-opt=seccomp=unconfined")
-                if args.isolated_codex:
-                    exec_options = ("--ignore-user-config --ignore-rules "
-                                    "-c sandbox_workspace_write.network_access=false")
-                work = WORK.format(exec_options=exec_options)
+                command = operator_command(settings, isolated=args.isolated_codex)
                 partial = dest / "worker-output.partial"
                 report["stage"] = "operator"
                 save(dest / "result.json", report)
                 with partial.open("wb") as patch, (dest / "worker.log").open("wb") as log:
                     try:
                         code = stage(docker, image, tree, pack, files,
-                                     work, options, (patch, log), args, settings)
+                                     WORK, options, (patch, log), args, command)
                     except LaunchFailed as error:
                         report.update(status="container_start_failed", stage="operator_create",
                                       exit_code=error.args[0])

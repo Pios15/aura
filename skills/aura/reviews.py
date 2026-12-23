@@ -1,13 +1,10 @@
-"""Fresh read-only Codex reviews with per-candidate evidence."""
+"""Bind read-only reviews to individual candidates, including shared sessions."""
 from dataclasses import asdict, dataclass
 import hashlib
 import json
-from pathlib import Path
 from typing import Optional
-import tempfile
-import uuid
 
-from runtime import bounded, codex_flags, digest, save
+from runtime import digest
 
 
 @dataclass(frozen=True)
@@ -53,17 +50,16 @@ def candidate(root, state, task, assignment):
                      digest(assignment), task["revision"], evidence_digest(run)), patch
 
 
-def require_review(task, identity):
+def require_review(task, identity, provider="codex"):
     record = task.get("review") or {}
     if (record.get("verdict") != "approved" or record.get("candidate") != asdict(identity)
             or not record.get("session") or not record.get("time")
-            or record.get("provider") != "codex" or record not in task.get("reviews", [])):
+            or record.get("provider") != provider or record not in task.get("reviews", [])):
         raise ValueError("A favorable independent review of this exact candidate is required")
 
 
-def review(root, candidates, settings, seconds, limit):
+def review(root, candidates, settings, seconds, limit, session, provider):
     """No session resume, shell approvals, inherited rules or project config."""
-    session = uuid.uuid4().hex
     schema = {"type": "object", "additionalProperties": False, "required": list(candidates),
               "properties": {}}
     evidence = {}
@@ -83,22 +79,7 @@ evidence, architectural decisions, licensing or provenance concerns, security-se
 new dependencies and permission changes for human attention. Request changes for defects.
 Only approve if all criteria are met. Return each patch SHA-256 and concise findings.
 Evidence directories follow.\n""" + json.dumps(evidence)
-    with tempfile.TemporaryDirectory(dir=root) as tmp:
-        spec = Path(tmp) / "schema.json"
-        answer = Path(tmp) / "answer.json"
-        save(spec, schema)
-        cmd = ["codex", *codex_flags(settings), "--sandbox", "read-only", "--ask-for-approval",
-               "never", "exec", "--ephemeral", "--ignore-user-config", "--ignore-rules",
-               "--skip-git-repo-check", "--cd", str(root), "--output-schema", str(spec),
-               "--output-last-message", str(answer), "-"]
-        with tempfile.TemporaryFile() as source, (root / ("review-" + session + ".log")).open("wb") as log:
-            source.write(prompt.encode())
-            source.seek(0)
-            if bounded(cmd, source, log, log, seconds, limit):
-                raise ValueError("Reviewer failed. Candidate retained for a fresh review.")
-        if answer.stat().st_size > min(limit, 1024 * 1024):
-            raise ValueError("Oversized review")
-        data = json.loads(answer.read_bytes())
+    data = provider.structured_review(root, settings, session, prompt, schema, seconds, limit)
     if not isinstance(data, dict) or data.keys() != candidates.keys():
         raise ValueError("Incomplete review")
     records = {}
@@ -108,6 +89,6 @@ Evidence directories follow.\n""" + json.dumps(evidence)
                 or item.get("verdict") not in ("approved", "blocked", "changes_requested")
                 or not isinstance(item.get("findings"), str) or not item["findings"].strip()):
             raise ValueError(f"Invalid review for {key}")
-        records[key] = dict(candidate=asdict(ref), session=session, provider="codex", settings=settings,
+        records[key] = dict(candidate=asdict(ref), session=session, provider=provider.NAME, settings=settings,
                             verdict=item["verdict"], findings=item["findings"])
     return records

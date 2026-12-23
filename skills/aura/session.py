@@ -3,7 +3,8 @@ import argparse
 import os
 from pathlib import Path
 
-from runtime import codex_flags, model_options, project_config, role_settings
+from codex_provider import interactive_command
+from runtime import model_options, project_config, role_settings
 
 
 def main():
@@ -16,12 +17,8 @@ def main():
         settings = role_settings(project_config(Path.cwd()), args.role, args)
     except (OSError, ValueError) as error:
         parser.error(str(error))
-    flags = codex_flags(settings)
-    skill = "$aura"
-    if args.role == "reviewer":
-        skill = "$aura-review"
-        flags.extend(["--sandbox", "read-only"])
-    os.execvp("codex", ["codex", *flags, skill + " " + args.prompt])
+    cmd = interactive_command(settings, args.role, args.prompt)
+    os.execvp(cmd[0], cmd)
 
 
 if __name__ == "__main__":

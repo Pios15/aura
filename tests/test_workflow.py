@@ -90,6 +90,8 @@ class WorkflowTests(Fixture):
         self.flow("dispatch", "--jobs", "2")
         self.flow("review", "one", "one", ok=False)
         self.flow("review", "one", "two")
+        self.assertEqual(self.status()["reviewer_usage"], dict(sessions=1, tokens=23,
+                                                            cached_input_tokens=5, unknown_usage=0))
         for key in ("one", "two"):
             task = self.status()["tasks"][key]
             result = json.loads((root / task["runs"][0] / "result.json").read_text())
@@ -303,6 +305,7 @@ echo '{"type":"turn.completed","usage":{"input_tokens":10,"cached_input_tokens":
         task = self.status()["tasks"]["docs"]
         self.assertEqual(len(task["runs"]), 2)
         self.assertEqual(len(task["reviews"]), 2)
+        self.assertEqual(self.status()["reviewer_usage"]["tokens"], 46)
         self.assertEqual(task["state"], "review")
         self.assertIn("Fixture review", (self.root / "prompt").read_text())
 

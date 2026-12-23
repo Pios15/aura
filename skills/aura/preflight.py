@@ -7,7 +7,7 @@ import uuid
 
 from runtime import bounded, claims, output
 
-REVIEW_FLAGS = ("--ephemeral", "--ignore-user-config", "--ignore-rules",
+REVIEW_FLAGS = ("--json", "--ephemeral", "--ignore-user-config", "--ignore-rules",
                 "--skip-git-repo-check", "--output-schema", "--output-last-message")
 SLOT_CHECK = """
     test "$(id -u)" = 1000

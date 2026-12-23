@@ -56,6 +56,8 @@ class Fixture(unittest.TestCase):
 import json, os, sys
 from pathlib import Path
 assert "--ephemeral" in sys.argv and "read-only" in sys.argv and "never" in sys.argv
+assert "--json" in sys.argv
+print(json.dumps(dict(type="turn.completed", usage=dict(input_tokens=20, output_tokens=3, cached_input_tokens=5))))
 evidence = json.loads(sys.stdin.read().splitlines()[-1])
 answer = {}
 for key, item in evidence.items():

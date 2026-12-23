@@ -122,7 +122,7 @@ else:
         self.tool("codex", """#!/bin/sh
 echo private-identifier >&2
 case "$*" in
-    "exec --help") echo '--ephemeral --ignore-user-config --ignore-rules --skip-git-repo-check --output-schema --output-last-message';;
+    "exec --help") echo '--json --ephemeral --ignore-user-config --ignore-rules --skip-git-repo-check --output-schema --output-last-message';;
     "login status") exit 0;;
     *) exit 99;;
 esac
@@ -214,6 +214,8 @@ esac
         self.assertEqual(resume.returncode, 0, resume.stderr)
         latest = json.loads(self.aura("status", "77", "--json").stdout)
         self.assertEqual(latest["session"]["status"], "completed")
+        self.assertEqual(latest["reviewer_usage"]["unknown_usage"], 1)
+        self.assertEqual(latest["reviewer_usage"]["sessions"], 2)
         self.assertNotEqual(latest["session"]["id"], data["session"]["id"])
         self.assertEqual(latest["tasks"]["objective"]["attempts"], 1)
         self.assertEqual(latest["tasks"]["objective"]["state"], "integrated")

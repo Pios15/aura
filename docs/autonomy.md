@@ -52,8 +52,8 @@ authorizing a new invocation.
   to share. For uncertain writes, see [reconciliation](guide.md#durable-epic-workflow).
 - Stage timeouts and Operator budgets still apply. The session duration
   limits local orchestration. Cleanup can take longer. A remote action
-  already sent can finish after cancellation. Usage is an estimate and
-  excludes host Reviewer sessions. No automatic account or model fallback.
+  already sent can finish after cancellation. Status reports durable Reviewer usage separately.
+  Operator thresholds exclude Reviewer sessions. No automatic account or model fallback.
 
 ## Observe and stop a session
 

@@ -14,11 +14,12 @@ import time
 import uuid
 
 import autonomy
+import codex_provider
 import ledger
 import publication
 import reviews
 from issues import github, requests
-from monitor import usage_summary
+from monitor import reviewer_usage, usage_summary
 from runtime import LIMIT_DEFAULTS, DISPATCH_DEFAULTS, model_options, project_config, role_settings, worker_flags
 from runtime import claims, digest, image_id, local_docker, output, save, state_dir
 
@@ -376,7 +377,7 @@ def dispatch(root, state, jobs, retries, save_state, lease, policy=DEFAULT, *, o
     return int(failed)
 
 
-def review_tasks(root, state, keys, policy, persist):
+def review_tasks(root, state, keys, policy, persist, provider=codex_provider):
     candidates = {}
     for key in keys:
         task = state["tasks"][key]
@@ -389,13 +390,17 @@ def review_tasks(root, state, keys, policy, persist):
         raise ValueError("Review different bases separately")
     limits = state.get("limits", LIMIT_DEFAULTS)
     settings = state.get("reviewer") or project_config(Path.cwd())["reviewer"]
+    session = uuid.uuid4().hex
+    entry = dict(id=session, provider=provider.NAME, tasks=keys, started=now(), usage=None)
+    state.setdefault("review_sessions", []).append(entry)
     for key in keys:
         task = state["tasks"][key]
         task.pop("review", None)
         task["stage"] = "independent_review"
     persist()
     try:
-        records = reviews.review(root, candidates, settings, limits["stage_seconds"], limits["max_bytes"])
+        records = reviews.review(root, candidates, settings, limits["stage_seconds"],
+                                 limits["max_bytes"], session, provider)
         for key, record in records.items():
             task = state["tasks"][key]
             record["time"] = now()
@@ -403,6 +408,10 @@ def review_tasks(root, state, keys, policy, persist):
             task.setdefault("reviews", []).append(record)
             print(key, record["verdict"], ascii(record["findings"]), flush=True)
     finally:
+        entry["ended"] = now()
+        log = root / ("review-" + session + ".log")
+        if log.is_file():
+            entry["usage"] = provider.token_usage(log)
         for key in keys:
             state["tasks"][key].pop("stage", None)
         persist()
@@ -721,6 +730,7 @@ def main(policy=DEFAULT):
                 return 0
             if args.action == "status":
                 state["usage"] = usage_summary(state.get("attempts", []))
+                state["reviewer_usage"] = reviewer_usage(state)
                 print(json.dumps(state, indent=2))
                 return 0
             if args.action == "reconcile-pr":

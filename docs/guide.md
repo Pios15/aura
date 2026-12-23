@@ -404,6 +404,16 @@ a daily limit. Reservations survive failed starts. Daily records share the
 private state directory across epics. Keep run evidence there. Limits cover
 durable dispatch, excluding standalone runners and interactive role sessions.
 
+### Reading the usage summary
+
+`aura status EPIC --json` separates Operator `usage` from `reviewer_usage`.
+Both count input plus output, with cached input included once. The durable
+Reviewer starts a new session for each review command. A shared review of
+several tasks counts once. Failed or interrupted sessions with no readable
+usage count as unmetered. Older evidence may contain no session counts.
+Operator thresholds retain their existing meaning. They exclude Reviewer
+and interactive sessions. No reported count measures remaining Codex quota.
+
 ## Recover accounting after an interruption
 
 Before starting an Operator, the durable workflow records a reservation

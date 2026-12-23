@@ -188,7 +188,6 @@ def worker_flags(settings):
 
 
 def codex_flags(settings):
-    if settings is None:
-        return []
-    return ["--model", settings["model"], "-c",
-            "model_reasoning_effort=" + json.dumps(settings["reasoning_effort"])]
+    """Compatibility entry point for API 1 adapters."""
+    from codex_provider import codex_flags as flags
+    return flags(settings)
