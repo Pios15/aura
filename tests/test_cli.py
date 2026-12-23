@@ -275,3 +275,56 @@ esac
                 self.assertEqual(item["attempts"], 1)
                 self.assertNotIn("private", data.stdout)
                 self.assertNotIn("private", self.aura("status", epic).stdout)
+
+    def test_local_batch_one_command_no_github_and_scoped_slots(self):
+        self.assertEqual(self.aura("install").returncode, 0)
+        subprocess.run(["git", "branch", "-M", "main"], cwd=self.repo, check=True, env=self.env)
+        (self.repo / ".aura/verify.sh").write_text("test -f result || test -f extra\n")
+        subprocess.run(["git", "commit", "-qam", "checks"], cwd=self.repo, check=True, env=self.env)
+        self.tool("gh", '#!/bin/sh\ntouch "$HOME/github"\nexit 99\n')
+        self.tool("codex", """#!/bin/sh
+set -eu
+read -r name
+cat >/dev/null
+if test "$name" = final; then cat result extra > final; else echo "$name" > "$name"; fi
+""")
+        task = dict(id="result", title="result", scope="private objective", acceptance="demo",
+                    verification="demo", allowed_files=["result"])
+        tasks = [task, dict(task, id="extra", title="extra", allowed_files=["extra"]),
+                 dict(task, id="final", title="final", depends_on=["result", "extra"], allowed_files=["final"])]
+        plan = self.root / "plan.json"
+        plan.write_text(json.dumps(tasks))
+        args = ["auto", "--plan", plan, "--hours", "1", "--jobs", "2", "--shared-review",
+                "--allow", "result", "--allow", "extra", "--allow", "final", "--title", "Public"]
+        result = self.aura(*args)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn("private", result.stdout)
+        self.assertFalse((self.root / "github").exists())
+        epic, = json.loads(self.aura("list", "--json").stdout)["epics"]
+        self.assertEqual(epic["integrated"], 3)
+        root = self.root / "state/aura" / digest(f"workflow:owner/project:{epic['epic']}".encode())
+        state = json.loads((root / "state.json").read_bytes())
+        self.assertEqual(state["public_title"], "Public")
+        self.assertEqual(len(state["review_sessions"]), 2)
+        for actual, expected, slot in zip(state["tasks"].values(), tasks, [1, 2, 1]):
+            self.assertEqual(actual["volume"], f"test-{slot}")
+            self.assertEqual(actual["allowed_files"], expected["allowed_files"])
+            self.assertEqual(actual["grant_required"], "objective")
+        self.assertNotEqual(self.aura(*args, str(epic["epic"])).returncode, 0)
+        self.assertEqual(self.aura("auto", str(epic["epic"]), "--hours", "1").returncode, 0)
+
+    def test_local_batch_cannot_expand_cli_permission_or_select_credentials(self):
+        self.assertEqual(self.aura("install").returncode, 0)
+        subprocess.run(["git", "branch", "-M", "main"], cwd=self.repo, check=True, env=self.env)
+        plan = self.root / "plan.json"
+        task = dict(id="one", title="one", scope="demo", acceptance="demo",
+                    verification="demo", allowed_files=["result"])
+        args = ("auto", "--plan", plan, "--hours", "1")
+        for override in (dict(allowed_files=["other"]), dict(allowed_files=[]), dict(issue=9),
+                         dict(volume="other"), dict(draft=True), dict(depends_on=["missing"])):
+            plan.write_text(json.dumps([dict(task, **override)]))
+            self.assertNotEqual(self.aura(*args, "--allow", "result").returncode, 0)
+        plan.write_text(json.dumps([task]))
+        self.assertNotEqual(self.aura(*args).returncode, 0)
+        self.assertNotEqual(self.aura(*args, "--allow", "result", "--jobs", "3").returncode, 0)
+        self.assertEqual(json.loads(self.aura("list", "--json").stdout)["epics"], [])

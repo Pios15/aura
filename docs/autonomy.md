@@ -26,6 +26,51 @@ a new objective. It cannot stop a turn already in progress. Supply an
 optional single-line `--title` for the public commit and PR. Otherwise
 the public title describes the local ID without repeating your prompt.
 
+## Start a local batch
+
+Use one command when you have reviewed a multi-task plan and want to
+authorize its execution without GitHub issue setup. Keep the plan outside
+the target checkout if its contents are private. Here is a small example
+for a project with an existing parser and verifier.
+
+```json
+[
+  {
+    "id": "parser", "title": "Handle empty parser input",
+    "scope": "Return an empty list for empty input and add a regression test.",
+    "acceptance": "Nonempty input still produces the same tokens.",
+    "verification": "Run the parser suite.",
+    "allowed_files": ["src/parser.py", "tests/test_parser.py"]
+  },
+  {
+    "id": "docs", "title": "Document empty parser input",
+    "scope": "Explain the empty input behavior with a runnable example.",
+    "acceptance": "The example matches the tested parser.",
+    "verification": "Run the documentation checks.",
+    "allowed_files": ["docs/parser.md"], "depends_on": ["parser"]
+  }
+]
+```
+
+```sh
+aura auto --plan ../parser-plan.json --hours 4 \
+  --allow src/parser.py --allow tests/test_parser.py --allow docs/parser.md \
+  --title "Handle and document empty parser input"
+```
+
+The command creates a new local epic and prints its ID. Omit `--plan`
+when resuming that ID. Task titles become public commit subjects if you
+publish. `--title` sets the PR title. Each `allowed_files` list must be
+nonempty and fit inside the explicit CLI file list. The plan cannot
+authorize publication, select credentials or change models. Use `--simple`
+or `--tokens N` to configure the whole new plan.
+
+For independent tasks, `--jobs N` assigns slots 1 through N in plan order,
+cycling back to 1. Check those slots first. A task waits for all its
+dependencies regardless of available slots. Use `--shared-review` for
+same-base parallel work. Prefer a single objective if the change and its
+tests can be reviewed comfortably together.
+
 ## An existing plan
 
 ```sh

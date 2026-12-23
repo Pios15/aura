@@ -11,14 +11,21 @@ def grant_options(auto, action):
     auto.add_argument("--allow", action="append", required=action == "do")
     auto.add_argument("--correct-once", action="store_true")
     auto.add_argument("--draft", action="store_true")
+    auto.add_argument("--simple", action="store_true")
+    auto.add_argument("--tokens", type=int)
+    auto.add_argument("--title", help="Public title for a new local plan")
     if action == "auto":
+        auto.add_argument("--plan", type=Path)
         auto.add_argument("--jobs", type=int, default=1)
         auto.add_argument("--shared-review", action="store_true")
     else:
         auto.set_defaults(jobs=1, shared_review=False)
-        auto.add_argument("--simple", action="store_true")
-        auto.add_argument("--tokens", type=int)
-        auto.add_argument("--title", help="Public commit and PR title")
+
+
+def validate_grant_options(parser, args):
+    if args.action == "auto" and args.plan is None:
+        if args.simple or args.title is not None or args.tokens is not None:
+            parser.error("--simple, --title and --tokens require a new local plan")
 
 
 def parse(argv=None):
@@ -43,6 +50,9 @@ def parse(argv=None):
             auto.add_argument("--objective", required=True)
             auto.add_argument("--image", required=True)
             auto.add_argument("--volume", required=True)
+        else:
+            auto.add_argument("--image")
+            auto.add_argument("--volume-prefix")
     subs.add_parser("status")
     subs.add_parser("recover")
     subs.add_parser("reverify").add_argument("id")
@@ -69,5 +79,6 @@ def parse(argv=None):
     args = parser.parse_args(argv)
     if not re.fullmatch(r"[a-zA-Z0-9_-]+/[a-zA-Z0-9_.-]+", args.github) or args.epic < 1:
         parser.error("Provide a GitHub repository and positive epic number")
+    validate_grant_options(parser, args)
     args.github = args.github.lower()
     return args

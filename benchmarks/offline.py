@@ -10,6 +10,7 @@ import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tests"))
 from test_runner import Fixture
+from runtime import digest
 
 TASKS = (
     ("vocabulary", "Add offline vocabulary"),
@@ -57,30 +58,45 @@ def run_case(strategy):
         (case.repo / ".aura/verify.sh").write_text(VERIFY)
         subprocess.run(["git", "commit", "-qam", "fixture verifier"], cwd=case.repo,
                        env=case.env, check=True)
+        subprocess.run(["git", "branch", "-M", "main"], cwd=case.repo, env=case.env, check=True)
         case.tool("codex", OPERATOR)
-        if strategy == "single":
+        if strategy in ("single", "do"):
             tasks = [assignment("all", "Build all three outputs")]
         else:
             tasks = [assignment(*item) for item in TASKS[:2]]
             tasks.append(assignment(*TASKS[2], depends=("vocabulary", "selection")))
+        if strategy == "local-batch":
+            for task in tasks:
+                task["allowed_files"] = [task["id"] + ".txt"]
         plan = case.root / "plan.json"
         plan.write_text(json.dumps(tasks))
 
+        commands = 0
+
         def flow(*args):
+            nonlocal commands
+            commands += 1
             result = case.cli("workflow.py", "--github", "fixture/sample", "--epic", "1", *args)
             if result.returncode:
                 raise RuntimeError(f"Fixture {strategy} failed at {args[0]} {result.stderr}")
             return result.stdout.strip()
 
         start = time.monotonic()
-        root = Path(flow("plan", "--image", "fixture", "--target", "main", "--plan", plan))
+        root = case.root / "state/aura" / digest(b"workflow:fixture/sample:1")
+        if strategy not in ("local-batch", "do"):
+            flow("plan", "--image", "fixture", "--target", "main", "--plan", plan)
+            for index, task in enumerate(tasks):
+                flow("approve", task["id"], "--volume", f"fixture-{index}")
 
         def state():
             return json.loads((root / "state.json").read_bytes())
 
-        for index, task in enumerate(tasks):
-            flow("approve", task["id"], "--volume", f"fixture-{index}")
-        if strategy == "shared":
+        boundary = ["--target", "main", "--hours", "0.1",
+                    "--allow", "vocabulary.txt", "--allow", "selection.txt", "--allow", "editor.txt"]
+        if strategy == "do":
+            flow("do", "--objective", tasks[0]["scope"], "--title", tasks[0]["title"],
+                 "--image", "fixture", "--volume", "fixture-1", *boundary)
+        elif strategy == "shared":
             for wave in (("vocabulary", "selection"), ("editor",)):
                 flow("dispatch", "--jobs", "2")
                 flow("review", *wave)
@@ -88,9 +104,12 @@ def run_case(strategy):
                     approval = state()["tasks"][key]["review"]["candidate"]["patch_sha256"]
                     flow("accept", key, "--patch-sha256", approval)
         else:
-            options = ["--jobs", "2", "--shared-review"] if strategy == "auto-shared" else []
-            flow("auto", *options, "--target", "main", "--hours", "0.1",
-                 "--allow", "vocabulary.txt", "--allow", "selection.txt", "--allow", "editor.txt")
+            options = []
+            if strategy in ("auto-shared", "local-batch"):
+                options.extend(["--jobs", "2", "--shared-review"])
+            if strategy == "local-batch":
+                options.extend(["--plan", plan, "--image", "fixture", "--volume-prefix", "fixture-"])
+            flow("auto", *options, *boundary)
         elapsed = time.monotonic() - start
         final = state()
 
@@ -106,7 +125,7 @@ def run_case(strategy):
                 raise RuntimeError("Missing verification evidence")
         if "publication" in final or any(t["state"] != "integrated" for t in final["tasks"].values()):
             raise RuntimeError("Unexpected final state")
-        return dict(strategy=strategy, operators=len(runs), reviews=len(final["review_sessions"]),
+        return dict(strategy=strategy, commands=commands, operators=len(runs), reviews=len(final["review_sessions"]),
                     verifications=len(runs) + len(combined),
                     assignment_bytes=sum((run / "assignment.md").stat().st_size for run in runs),
                     tree=git("rev-parse", final["head"] + "^{tree}").decode().strip()), elapsed
@@ -117,7 +136,7 @@ def run_case(strategy):
 def compare(repeat):
     rows = []
     trees = set()
-    for strategy in ("single", "serial", "shared", "auto-shared"):
+    for strategy in ("do", "single", "serial", "shared", "auto-shared", "local-batch"):
         samples = []
         first = None
         for _ in range(repeat):

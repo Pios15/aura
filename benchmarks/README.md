@@ -16,22 +16,27 @@ favorable verdict to exercise the protocol. There are no live PRs.
 
 ## Example run
 
-Three repetitions on Linux with Python 3.12.3 using the parallel wave
-implementation gave the following counts. Timing includes planning, approval, orchestration
-and subprocess startup. The machine was not dedicated to benchmarking.
+Three repetitions on Linux with Python 3.12.3 gave the following counts.
+Timing includes planning, approval, orchestration and subprocess startup.
+The machine was shared. Commands count workflow invocations after preparing
+the input, excluding setup, writing a plan and observing progress.
 
-| Strategy | Operator calls | Reviewer sessions | Verifier calls | Assignment bytes | Median wall time |
-|---|---:|---:|---:|---:|---:|
-| One coherent assignment | 1 | 1 | 2 | 189 | 0.889 s |
-| Three serial assignments | 3 | 3 | 6 | 633 | 2.136 s |
-| Guided parallel with shared review | 3 | 2 | 6 | 633 | 2.042 s |
-| Unattended parallel with shared review | 3 | 2 | 6 | 633 | 1.702 s |
+| Strategy | Commands | Operator calls | Reviewer sessions | Verifier calls | Assignment bytes | Median wall time |
+|---|---:|---:|---:|---:|---:|---:|
+| One objective via `do` | 1 | 1 | 1 | 2 | 355 | 0.755 s |
+| One planned assignment | 3 | 1 | 1 | 2 | 189 | 0.908 s |
+| Three serial assignments | 5 | 3 | 3 | 6 | 633 | 2.213 s |
+| Guided parallel with shared review | 11 | 3 | 2 | 6 | 633 | 2.137 s |
+| Unattended parallel with shared review | 5 | 3 | 2 | 6 | 633 | 1.872 s |
+| Local batch via `auto --plan` | 1 | 3 | 2 | 6 | 763 | 1.615 s |
 
-The single, serial and auto-shared cases use unattended execution. The
-shared case uses guided engine commands with scripted approvals. Each candidate gets
-a verification run and each combined commit gets another. Shared review
-saves one session here. Assignment bytes measure the rendered assignment
-files, excluding repository reads, model prompts and review logs.
+The guided case scripts separate approvals, dispatch, review and acceptance.
+All other cases use unattended execution. Each candidate gets a verification
+run and each combined commit gets another. Shared review saves one Reviewer
+session here. The local batch removes four engine commands from the unattended
+parallel case while retaining its checks. Assignment bytes measure the
+rendered assignment files, excluding repository reads, model prompts and
+review logs. The new local modes include exact permitted paths in those files.
 
 This measures fixed coordination work. It cannot predict account allowance,
 GPU cost, success probability or whether one agent can solve a real feature

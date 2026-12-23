@@ -16,6 +16,7 @@ import uuid
 import autonomy
 import codex_provider
 import ledger
+import local_plan
 import publication
 import reviews
 import scheduler
@@ -93,14 +94,16 @@ class Policy:
 DEFAULT = Policy()
 
 
-def initialize(args, root, policy=DEFAULT, *, objective=None, authorization=None):
-    tasks = [objective] if objective else json.loads(args.plan.read_text())
+def initialize(args, root, policy=DEFAULT, *, local=None):
+    tasks = local.tasks if local else json.loads(args.plan.read_text())
     plan = list(policy.render_issues(args.github, args.epic, tasks))
     target = args.target
     git(args.repo, "check-ref-format", "refs/heads/" + target)
     base = output("git", "-C", str(args.repo), "rev-parse", "--verify", "--end-of-options",
                   args.base + "^{commit}")
     config = project_config(args.repo)
+    if local and args.jobs > config["dispatch"]["jobs"]:
+        raise ValueError("Requested jobs exceed the project dispatch limit")
     worker = role_settings(config, "operator", args)
     if args.tokens is not None:
         ceiling = config["limits"]["tokens_per_epic"]
@@ -141,10 +144,11 @@ def initialize(args, root, policy=DEFAULT, *, objective=None, authorization=None
              simple_operator=config["simple_operator"], dispatch=config["dispatch"],
              policy=policy.name, limits=config["limits"], operator_flags=policy.configure_operator().flags(),
              tasks=records, created=now(), plan_approver=os.getuid())
-        if objective:
+        if local:
             state["local_objective"] = True
-            state["public_title"] = objective["title"]
-            approve_task(staging, state, records["objective"], authorization, policy)
+            state["public_title"] = local.public_title
+            for key, task in records.items():
+                approve_task(staging, state, task, local.approvals[key], policy)
         save(staging / "state.json", state)
         staging.rename(root)
         ledger.sync_directory(root.parent)
@@ -764,25 +768,6 @@ def execute_grant(root, state, args, policy, persist, lease, until, grant):
     return 0
 
 
-def start_objective(root, args, policy):
-    if not args.objective.strip():
-        raise ValueError("Provide a nonempty objective")
-    title = args.title if args.title is not None else f"Implement local objective {args.epic}"
-    if not title.strip() or len(title) > 120 or not title.isprintable():
-        raise ValueError("Supply a printable public title up to 120 characters")
-    if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.-]+", args.volume):
-        raise ValueError("Invalid login volume")
-    plan = argparse.Namespace(**vars(args), repo=Path.cwd(), base="refs/heads/" + args.target,
-                              model=None, reasoning_effort=None, from_issues=False)
-    task = dict(id="objective", title=title,
-                scope=args.objective,
-                acceptance="Meet the objective within scope. Leave sensitive decisions to humans.",
-                verification="Pass the pinned project verifier and preserve regression coverage.")
-    options = argparse.Namespace(id="objective", simple=args.simple, volume=args.volume,
-                                 reuse=False, interactive=False, allow=args.allow, grant_required="objective")
-    initialize(plan, root, policy, objective=task, authorization=options)
-
-
 def main(policy=DEFAULT, argv=None):
     args = workflow_cli.parse(argv)
     key = f"workflow:{args.github}:{args.epic}"
@@ -806,9 +791,11 @@ def main(policy=DEFAULT, argv=None):
                     raise ValueError("Custom policy requires an explicit autonomy integration")
                 session = uuid.uuid4().hex
                 with autonomy.deadline(args.hours, autonomy.cancel_path(root, session)) as until:
-                    if args.action == "do":
-                        autonomy.validate_scope(args.allow)
-                        start_objective(root, args, policy)
+                    if args.action == "do" or args.plan is not None:
+                        local = local_plan.build(args)
+                        plan = argparse.Namespace(**vars(args), repo=Path.cwd(), base="refs/heads/" + args.target,
+                                                  model=None, reasoning_effort=None, from_issues=False)
+                        initialize(plan, root, policy, local=local)
                         print(f"Local epic {args.epic} · aura watch {args.epic}", flush=True)
                     state = load_state(path, args.github, args.epic)
                     if (state.get("policy") != "default" or state.get("operator_flags") != []

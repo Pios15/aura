@@ -18,7 +18,7 @@ from contracts import load_state
 from runtime import digest, image_id, local_docker, project_config, state_dir
 
 ISSUE_ACTIONS = {"preview-issues": [], "publish-issues": ["--publish"], "reconcile-issues": []}
-WORKFLOW_ACTIONS = ("plan", "approve", "dispatch", "status", "recover", "reconcile-pr", "review", "accept", "reject", "archive", "publish")
+WORKFLOW_ACTIONS = ("plan", "approve", "dispatch", "status", "recover", "reverify", "reconcile-pr", "review", "accept", "reject", "archive", "publish")
 ROLE_ACTIONS = ("coordinator", "reviewer")
 ALIASES = {"run": "dispatch", "preview": "preview-issues", "create-issues": "publish-issues"}
 
@@ -100,6 +100,10 @@ def options(args, project):
                 raise ValueError("Choose a positive Operator slot")
             flags.extend(["--objective", args.objective, "--image", project["image"],
                           "--volume", project["volume_prefix"] + str(args.slot)])
+        elif args.plan is not None:
+            flags.extend(["--plan", str(args.plan), "--image", project["image"],
+                          "--volume-prefix", project["volume_prefix"]])
+        if action == "do" or args.plan is not None:
             if args.simple:
                 flags.append("--simple")
             if args.tokens is not None:
@@ -157,7 +161,7 @@ def parse(argv):
             sub.add_argument("--epic", type=int)
             sub.add_argument("--slot", type=int, default=1)
         else:
-            sub.add_argument("epic", type=int)
+            sub.add_argument("epic", type=int, nargs="?")
         workflow_cli.grant_options(sub, action)
     for name in (*ALIASES, "plan", "approve", "status", "watch", "cancel", "recover", "reverify", "reconcile-pr", "review", "accept", "reject",
                  "publish", "archive", *ROLE_ACTIONS):
@@ -190,7 +194,10 @@ def parse(argv):
             sub.add_argument("reason")
     args = parser.parse_args(argv)
     args.action = ALIASES.get(args.action, args.action)
-    if args.action == "do" and args.epic is None:
+    workflow_cli.validate_grant_options(parser, args)
+    if args.action == "auto" and args.epic is None and args.plan is None:
+        parser.error("Choose an existing epic or provide --plan FILE for a new local plan")
+    if args.action in ("do", "auto") and args.epic is None:
         args.epic = 10000000 + secrets.randbelow(90000000)
     if getattr(args, "epic", 1) < 1:
         parser.error("Use a positive epic number")

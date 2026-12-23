@@ -51,6 +51,9 @@ guide](docs/autonomy.md) before granting unattended access.
 
 ## Coordinate an epic
 
+For a reviewed local batch, [start the whole plan in one command](docs/autonomy.md#start-a-local-batch)
+with `aura auto --plan FILE --hours 4 --allow PATH`. Add one `--allow` per file.
+
 For a reviewed plan and a GitHub epic, the guided workflow keeps issue
 creation, execution, acceptance and publication separate.
 
