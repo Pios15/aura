@@ -74,6 +74,8 @@ favorable review of the exact candidate before integration or publication.
 - [Unattended work, boundaries and recovery](docs/autonomy.md)
 - [Trust and credentials](docs/guide.md#requirements-and-trust)
 - [Project policies](docs/guide.md#trusted-project-policies-api-v1)
+- [Offline benchmark](benchmarks/README.md)
+- [Contributing](CONTRIBUTING.md)
 - [Security reporting](SECURITY.md)
 
 Run offline tests in a Git clone with `python3 -B -m unittest discover -s tests -v`.
