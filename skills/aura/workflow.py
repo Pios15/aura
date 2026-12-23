@@ -594,13 +594,15 @@ def publish(root, state, approved_head, policy=DEFAULT, *, draft=False, grant=No
     publication.deliver(root, state, git, github, url, now, draft, grant)
 
 
-def validate_integration(root, state, policy):
-    """Walk backwards from the proposed head, replaying each reviewed patch."""
-    if any(t["state"] != "integrated" for t in state["tasks"].values()):
+def validate_integration(root, state, policy, *, complete=True):
+    """Replay the saved chain before using it as a base or reporting success."""
+    tasks = state["tasks"]
+    integrated = [t for t in tasks.values() if t["state"] == "integrated"]
+    if complete and len(integrated) != len(tasks):
         raise ValueError("Evidence requires a fully integrated epic")
     history = []
-    remaining = {t["commit"]: t for t in state["tasks"].values()}
-    if not remaining or len(remaining) != len(state["tasks"]):
+    remaining = {t["commit"]: t for t in integrated}
+    if len(remaining) != len(integrated):
         raise ValueError("Missing or duplicate integration commits")
     head = state["head"]
     while remaining:
@@ -630,7 +632,18 @@ def validate_integration(root, state, policy):
         head = info[1]
     if head != state["base"]:
         raise ValueError("Integration history does not start at the pinned base")
-    return dict(schema=1, base=head, head=state["head"], integrations=history[::-1],
+    history.reverse()
+    positions = {head: 0}
+    positions.update((row["commit"], n) for n, row in enumerate(history, 1))
+    for task in integrated:
+        base = positions.get(task["run_base"])
+        if base is None or base >= positions[task["commit"]]:
+            raise ValueError("Candidate was not produced on an earlier integrated base")
+        for dep in task["depends"]:
+            prerequisite = tasks[dep]
+            if prerequisite["state"] != "integrated" or positions[prerequisite["commit"]] > base:
+                raise ValueError("Candidate base omits a required integration")
+    return dict(schema=1, base=head, head=state["head"], integrations=history,
                 verification_network=state.get("verification_network", "default"))
 
 
@@ -664,6 +677,9 @@ def autonomous(root, state, args, policy, persist, lease, until, session):
         authorize = getattr(policy, "authorize_session", None)
         if not callable(authorize) or authorize(deepcopy(state), deepcopy(grant)) is not True:
             raise ValueError("Project policy declined the autonomous session")
+    # Validate once while holding the epic lease. Subsequent waves can only
+    # advance this chain through integrate(), which checks each new commit.
+    validate_integration(root, state, policy, complete=False)
     with autonomy.session_lease(root, session):
         state.setdefault("grants", []).append(grant)
         persist()
@@ -880,6 +896,8 @@ def main(policy=DEFAULT, argv=None):
                         print(key, task["state"])
                 persist()
                 return 0
+            if args.action in ("dispatch", "accept", "reverify"):
+                validate_integration(root, state, policy, complete=False)
             if args.action == "dispatch":
                 defaults = state.get("dispatch", DISPATCH_DEFAULTS)
                 jobs = defaults["jobs"] if args.jobs is None else args.jobs

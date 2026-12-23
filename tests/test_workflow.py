@@ -456,7 +456,8 @@ fi
 """)
         (self.repo / ".aura/verify.sh").write_text("test -f result || test -f right\n")
         subprocess.run(["git", "commit", "-qam", "independent verifier"], check=True, env=self.env, cwd=self.repo)
-        self.flow("plan", "--plan", plan, "--image", "fixture", "--target", "main")
+        from pathlib import Path
+        root = Path(self.flow("plan", "--plan", plan, "--image", "fixture", "--target", "main"))
         for key in ("left", "right", "final"):
             self.flow("approve", key, "--volume", key + "-vol", "--allow", "result" if key == "left" else key)
         flags = ("auto", "--target", "main", "--hours", "1", "--shared-review")
@@ -473,7 +474,12 @@ fi
         self.assertEqual(final["commit"], state["head"])
         self.assertEqual(state["usage"]["attempts"], 3)
         self.assertEqual(state["reviewer_usage"]["sessions"], 2)
-
+        # Simulate a scheduler recording a dependent candidate on its sibling's base.
+        from workflow import DEFAULT, approval, validate_integration
+        right["depends"] = ["left"]
+        right["approval"] = approval(state, right)
+        with self.assertRaisesRegex(ValueError, "omits a required integration"):
+            validate_integration(root, state, DEFAULT)
 
     def test_parallel_sibling_scope_is_enforced_before_verification(self):
         from pathlib import Path
@@ -624,3 +630,36 @@ workflow.main(argv=["--github", "owner/project", "--epic", "8",
         self.assertEqual(final["reviewer_usage"]["sessions"], 1)
         self.assertEqual(len(list(root.glob("combined-*/result.json"))), 2)
         self.assertEqual(json.loads(self.flow("evidence"))["head"], final["head"])
+
+    def test_resuming_dependency_requires_intact_reviewed_history_before_spending(self):
+        from pathlib import Path
+        first = dict(id="first", title="first", scope="add", acceptance="check", verification="verify")
+        plan = self.root / "plan.json"
+        plan.write_text(json.dumps([first, dict(first, id="second", title="second", depends_on=["first"])]))
+        root = Path(self.flow("plan", "--plan", plan, "--image", "fixture", "--target", "main"))
+        self.tool("codex", '#!/bin/sh\nhead -1 >> result\necho call >> "$HOME/calls"\n')
+        for key in ("first", "second"):
+            self.flow("approve", key, "--volume", "slot", "--allow", "result")
+        self.flow("dispatch")
+        self.flow("review", "first")
+        patch = self.status()["tasks"]["first"]["review"]["candidate"]["patch_sha256"]
+        self.flow("accept", "first", "--patch-sha256", patch)
+        path = root / "state.json"
+        state = json.loads(path.read_bytes())
+        integrated = state["tasks"]["first"]
+        integrated.pop("review")
+        integrated.pop("reviews")
+        path.write_text(json.dumps(state))
+        for args in (("dispatch",), ("auto", "--target", "main", "--hours", "1")):
+            self.flow(*args, ok=False)
+            self.assertEqual(self.status()["usage"]["attempts"], 1)
+        self.flow("review", "first")
+        combined = root / integrated["combined_check"] / "verify.log"
+        data = combined.read_bytes()
+        combined.write_text("changed")
+        self.flow("dispatch", ok=False)
+        self.assertEqual((self.root / "calls").read_text(), "call\n")
+        combined.write_bytes(data)
+        self.flow("auto", "--target", "main", "--hours", "1")
+        self.assertEqual((self.root / "calls").read_text(), "call\ncall\n")
+        self.assertEqual(self.status()["tasks"]["second"]["state"], "integrated")

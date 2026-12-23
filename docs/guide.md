@@ -419,8 +419,17 @@ Run `aura evidence 42` to validate all recorded approvals, review verdicts,
 candidate evidence and combined verifier reports. The command walks back
 from the saved head and applies each patch to its recorded parent in a
 temporary Git index. Every resulting tree must match the integrated commit.
+The check also verifies that each candidate was produced on an earlier
+point in the chain that already contained all of its prerequisites.
 If any task is incomplete or a check fails, the command exits unsuccessfully
 without emitting a receipt.
+
+When resuming an epic, AURA checks the integrated portion before launching
+a guided wave, accepting a patch, repeating verification or starting an
+autonomous session. This prevents a legacy integration without recorded
+review from becoming the base for new work. Run `aura review EPIC TASK`
+for an older integrated assignment with intact evidence and a missing
+verdict. If original evidence has changed, investigate before replanning.
 
 Schema 1 JSON includes the base and head commit IDs and one entry per
 integration in commit order. Each entry identifies the commit, parent,
