@@ -14,6 +14,7 @@ import time
 import uuid
 
 import autonomy
+import ledger
 import reviews
 from issues import github, requests
 from monitor import usage_summary
@@ -248,7 +249,7 @@ def check_budget(limits, period, attempts, count):
         raise ValueError(f"{period} token threshold reached or usage unavailable")
 
 
-def reserve_wave(root, state, queue, policy):
+def reserve_wave(root, state, queue, policy, *, durable=False):
     limits = state.get("limits", LIMIT_DEFAULTS)
     pending = []
     for key, task in queue:
@@ -267,6 +268,8 @@ def reserve_wave(root, state, queue, policy):
             path = state_dir() / ("usage-" + now()[:10] + ".json")
             today = json.loads(path.read_text()) if path.exists() else []
             check_budget(limits, "day", today, len(pending))
+            if durable:
+                ledger.begin(root, path, pending)
             save(path, today + pending)
         attempts.extend(pending)
     return pending
@@ -326,7 +329,7 @@ def dispatch(root, state, jobs, retries, save_state, lease, policy=DEFAULT, *, o
         work = []
         if attempt:
             show_usage(state)
-        reservations = reserve_wave(root, state, queue, policy)
+        reservations = reserve_wave(root, state, queue, policy, durable=True)
         for (key, task), reservation in zip(queue, reservations):
             task["state"] = "running"
             task["run_base"] = state["head"]
@@ -342,6 +345,8 @@ def dispatch(root, state, jobs, retries, save_state, lease, policy=DEFAULT, *, o
                     cmd.extend(["--allow", path])
             work.append((key, task, cmd))
         save_state()
+        if reservations:
+            ledger.commit(root)
         queue = []
         with ThreadPoolExecutor(max_workers=jobs) as pool:
             # Orphaned runner children retain the epic lease until they finish.
@@ -592,6 +597,8 @@ def execute_grant(root, state, args, policy, persist, lease, until, grant):
                       grant=grant, until=until, lease=lease)
             print(key, "integrated", flush=True)
         except (OSError, ValueError, subprocess.SubprocessError) as error:
+            if (root / "reservation.json").exists():
+                raise ValueError("Interrupted reservation. Run recover first.") from error
             task["blocked"] = str(error)
             print(key, "blocked", ascii(str(error)), flush=True)
         task.pop("stage", None)
@@ -661,6 +668,13 @@ def main(policy=DEFAULT):
     try:
         root = state_dir() / digest(key.encode())
         with claims(key) as lease:
+            if root.with_suffix(".archive").exists():
+                if args.action not in ("recover", "archive"):
+                    raise ValueError("Interrupted archive. Run recover to finish it.")
+                print(ledger.archive(root))
+                return 0
+            if (root / "reservation.json").exists() and args.action not in ("recover", "status"):
+                raise ValueError("Interrupted reservation. Run recover first.")
             if args.action == "plan":
                 initialize(args, root, policy)
                 print(root)
@@ -705,25 +719,14 @@ def main(policy=DEFAULT):
             def persist():
                 save(path, state)
             if args.action == "archive":
-                archived = root.with_name(root.name + "-" + uuid.uuid4().hex)
-                # Daily metering must keep finding reports after an archive.
-                with claims("daily-budget"):
-                    ledger = state_dir() / ("usage-" + now()[:10] + ".json")
-                    if ledger.exists():
-                        entries = json.loads(ledger.read_text())
-                        for entry in entries:
-                            path = Path(entry["result"])
-                            if path.is_relative_to(root):
-                                entry["result"] = str(archived / path.relative_to(root))
-                        save(ledger, entries)
-                    root.rename(archived)
-                print(archived)
+                print(ledger.archive(root))
                 return 0
             if args.action == "status":
                 state["usage"] = usage_summary(state.get("attempts", []))
                 print(json.dumps(state, indent=2))
                 return 0
             if args.action == "recover":
+                ledger.recover(root, state)
                 for key, task in state["tasks"].items():
                     if task["state"] == "running" or task.get("stage"):
                         recover_task(root, state, task, policy)

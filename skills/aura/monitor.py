@@ -87,7 +87,7 @@ def snapshot(root, state, now=None):
         item["stage"] = stage
         tasks[key] = item
     pub = state.get("publication", {})
-    return dict(schema=1, github=state["github"], epic=state["epic"], head=state["head"],
+    return dict(schema=1, reservation_pending=(root / "reservation.json").exists(), github=state["github"], epic=state["epic"], head=state["head"],
                 target=state["target"], session=session, active=active, tasks=tasks,
                 publication=pub.get("url"), publication_pending=bool(pub and not pub.get("url")),
                 usage=usage_summary(state.get("attempts", [])),
@@ -96,6 +96,8 @@ def snapshot(root, state, now=None):
 
 def render(data):
     lines = [f"Epic {data['epic']} · {data['github']} → {data['target']} · {data['head'][:12]}"]
+    if data["reservation_pending"]:
+        lines.append("Reservation pending. If interrupted, run aura recover before dispatch.")
     session = data["session"]
     if session:
         left = session.get("remaining_seconds")

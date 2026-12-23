@@ -393,6 +393,21 @@ a daily limit. Reservations survive failed starts. Daily records share the
 private state directory across epics. Keep run evidence there. Limits cover
 durable dispatch, excluding standalone runners and interactive role sessions.
 
+## Recover accounting after an interruption
+
+Before starting an Operator, the durable workflow records a reservation
+intent, saves the daily ledger and epic state, and durably removes the
+intent. If a crash leaves an intent, run `aura recover EPIC`. Recovery
+rolls back only uncommitted daily entries with no possible launch. A
+committed but provably unstarted batch keeps its attempt and cost charges
+and records zero model usage. Ambiguous execution evidence never earns
+a refund. A missing usage report after a possible launch still blocks a
+configured token threshold.
+
+Archival preserves the private evidence directory and redirects historical
+ledger entries to it. If interrupted, `aura recover EPIC` finishes the
+recorded archive before the original epic ID can be reused.
+
 ## Verification
 
 Run `python3 -B -m unittest discover -s tests -v` for offline regression tests.
