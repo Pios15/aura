@@ -107,6 +107,8 @@ def options(args, project):
             if args.title is not None:
                 flags.extend(["--title", args.title])
         return flags
+    if action == "reverify":
+        return [args.task]
     if action == "reconcile-pr":
         return ["--confirm-absent"]
     if action == "approve":
@@ -157,7 +159,7 @@ def parse(argv):
         else:
             sub.add_argument("epic", type=int)
         workflow_cli.grant_options(sub, action)
-    for name in (*ALIASES, "plan", "approve", "status", "watch", "cancel", "recover", "reconcile-pr", "review", "accept", "reject",
+    for name in (*ALIASES, "plan", "approve", "status", "watch", "cancel", "recover", "reverify", "reconcile-pr", "review", "accept", "reject",
                  "publish", "archive", *ROLE_ACTIONS):
         sub = subs.add_parser(name)
         if name in ROLE_ACTIONS:
@@ -177,7 +179,7 @@ def parse(argv):
             sub.add_argument("--confirm-absent", action="store_true", required=True)
         if name == "review":
             sub.add_argument("task", nargs="+")
-        if name in ("approve", "accept", "reject"):
+        if name in ("approve", "accept", "reject", "reverify"):
             sub.add_argument("task")
         if name == "approve":
             sub.add_argument("--slot", type=int, default=1)

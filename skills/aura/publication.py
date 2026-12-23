@@ -53,6 +53,10 @@ def request(state, draft):
     checks = (f"Verified commit `{state['head']}` against policy base `{state['base']}`.\n\n"
               f"Independent review and combined verification passed for {len(state['tasks'])} "
               "assignment(s). Human review and merge are pending.")
+    rechecked = sum("recheck" in task for task in state["tasks"].values())
+    if rechecked:
+        checks += (f"\n\nEarlier verification failed for {rechecked} assignment(s). "
+                   "The same patches passed an explicit recheck. Inspect the failure before merging.")
     return dict(title=title, head=branch_name(state), draft=draft, base=state["target"],
                 body=summary + "\n\n" + checks)
 

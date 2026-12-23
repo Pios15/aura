@@ -244,6 +244,10 @@ echo '{"type":"turn.completed","usage":{"input_tokens":10,"cached_input_tokens":
                 if stage == "verify":
                     self.assertEqual(report["status"], "verification_failed")
                     self.assertTrue((run / "changes.patch").exists())
+                self.flow("reverify", "one", ok=False)
+                self.flow("reverify", "one", ok=False)
+                self.assertEqual((run / "recheck").exists(), stage == "verify")
+                self.assertEqual(self.status()["tasks"]["one"]["state"], "failed")
                 self.flow("archive")
 
     def test_invalid_or_stale_reviews_fail_closed(self):
@@ -500,3 +504,40 @@ fi
         task = self.status()["tasks"]["docs"]
         self.assertEqual(task["state"], "failed")
         self.assertIn('Only change these files: ["other"]', (self.root / "prompt").read_text())
+
+    def test_explicit_reverification_preserves_both_logs_and_one_operator(self):
+        import subprocess
+        verifier = self.repo / ".aura/verify.sh"
+        verifier.write_text('test -f result || exit 1\necho checking\nexit "${FIXTURE_EXIT:-0}"\n')
+        subprocess.run(["git", "commit", "-qam", "transient verifier"], cwd=self.repo, env=self.env, check=True)
+        root = self.efficiency_plan()
+        self.flow("approve", "docs", "--volume", "test", "--allow", "result")
+        self.env["FIXTURE_EXIT"] = "125"
+        self.flow("dispatch", "--retries", 2, ok=False)
+        task = self.status()["tasks"]["docs"]
+        run = root / task["runs"][0]
+        original = (run / "result.json").read_bytes()
+        patch = run / "changes.patch"
+        data = patch.read_bytes()
+        patch.write_bytes(data + b"\n")
+        self.flow("reverify", "docs", ok=False)
+        self.assertFalse((run / "recheck").exists())
+        patch.write_bytes(data)
+        del self.env["FIXTURE_EXIT"]
+        self.tool("codex", "#!/bin/sh\ntouch \"$HOME/unexpected\"\nexit 1\n")
+        self.flow("reverify", "docs")
+        self.flow("reverify", "docs", ok=False)
+        self.assertEqual(self.status()["tasks"]["docs"]["state"], "review")
+        self.assertFalse((self.root / "unexpected").exists())
+        self.assertEqual((run / "result.json").read_bytes(), original)
+        self.assertEqual(self.status()["usage"]["attempts"], 1)
+        accept = ("accept", "docs", "--patch-sha256", json.loads(original)["patch_sha256"])
+        self.flow(*accept, ok=False)
+        self.flow("review", "docs")
+        for log in (run / "verify.log", run / "recheck/verify.log", run / "recheck/result.json"):
+            before = log.read_bytes()
+            log.write_bytes(before + b"\n")
+            self.flow(*accept, ok=False)
+            log.write_bytes(before)
+        self.flow(*accept)
+        self.assertEqual(self.status()["tasks"]["docs"]["state"], "integrated")

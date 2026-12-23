@@ -137,6 +137,11 @@ completed candidates for review. Incomplete evidence requires reapproval.
 It never dispatches, accepts or publishes. Repeat `auto` with a fresh
 duration and scope to continue eligible work after recovery.
 
+After diagnosing a transient verifier failure, use
+[`aura reverify EPIC TASK`](guide.md#durable-epic-workflow) for one explicit
+check of the same candidate. A successful recheck still needs review and
+combined verification. An autonomous session never starts this retry.
+
 ## Trust boundaries
 
 Only list ordinary non-executable files. AURA checks actual Git paths and

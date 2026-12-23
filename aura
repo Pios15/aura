@@ -37,6 +37,7 @@ HELP = """AURA · run from the project root
   aura watch 42 [--json]     Follow an active autonomous session
   aura cancel 42             Request cancellation of the current grant
   aura recover 42            Reconcile interrupted tasks without launching workers
+  aura reverify 42 TASK      Recheck a failed patch once without an Operator
   aura review 42 TASK...     Review related candidates together
   aura accept 42 TASK        Inspect and confirm the candidate
   aura publish 42            Inspect and confirm the PR

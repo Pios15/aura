@@ -118,7 +118,9 @@ def snapshot(root, state, now=None):
         if reports:
             result = reports[-1]
             item["last_result"] = result.get("status", "unavailable")
-            if task["state"] == "running":
+            if task.get("recheck"):
+                item["reverification"] = "passed" if task["state"] in ("review", "integrated", "rejected") else task["state"]
+            if task["state"] == "running" and not task.get("stage"):
                 stage = result.get("stage", "snapshot")
             if task["state"] == "failed" and result.get("status") == "operator_failed":
                 hint = result.get("provider_hint")
@@ -160,6 +162,8 @@ def render(data):
             hint = task.get(role + "_hint")
             if hint:
                 parts.append(role.title() + " · " + HINTS[hint])
+        if task.get("reverification"):
+            parts.append("reverification " + task["reverification"])
         if task["verdict"]:
             parts.append(task["verdict"])
         if task["blocked"]:

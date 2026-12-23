@@ -45,6 +45,7 @@ def parse(argv=None):
             auto.add_argument("--volume", required=True)
     subs.add_parser("status")
     subs.add_parser("recover")
+    subs.add_parser("reverify").add_argument("id")
     subs.add_parser("reconcile-pr").add_argument("--confirm-absent", action="store_true", required=True)
     subs.add_parser("archive", help="Move this epic aside and allow planning a new revision")
     approve = subs.add_parser("approve")

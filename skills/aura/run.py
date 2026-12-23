@@ -140,6 +140,8 @@ def execute(args):
         data = f.read(args.max_bytes + 1)
     if len(data) > args.max_bytes:
         raise ValueError("Input exceeded the byte limit")
+    if args.verify_sha256 is not None and digest(data) != args.verify_sha256:
+        raise ValueError("Verification patch changed")
     keys = ["assignment:" + str(repo) + ":" + base + ":" + digest(data)]
     if args.verify_patch is None:
         if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.-]+", args.auth_volume or ""):
@@ -264,6 +266,7 @@ def main():
     parser.add_argument("--reference-sha256")
     inputs.add_argument("--task", type=Path)
     inputs.add_argument("--verify-patch", type=Path)
+    parser.add_argument("--verify-sha256")
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--allow", action="append")
     parser.add_argument("--until", type=float)

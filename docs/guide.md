@@ -337,6 +337,15 @@ require fresh approval. Automatic retries cover confirmed Operator container cre
 The host records the approving OS user, time, assignment, image and revision.
 Users who can write this private state are trusted coordinators.
 
+If an infrastructure failure interrupted a check and the result records
+`verification_failed`, inspect the failure first. Run `aura reverify 42 parser`
+once to check the same patch on its original base with the pinned image and
+verifier. The command starts no Operator and uses no login volume. It requires
+a versioned failure report and retains both sets of logs. A pass returns the
+task to independent review. The Reviewer must investigate the earlier failure.
+A second failure requires a new attempt or a new plan. AURA never infers
+permission to retry from a process exit code.
+
 Publication replays the reviewed patches against the integration history
 and validates the combined verifier reports. It checks the remote target,
 the generated feature branch and existing PRs before writing. A create-only

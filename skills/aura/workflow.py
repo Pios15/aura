@@ -260,6 +260,7 @@ def approve_task(root, state, task, args, policy):
     task.pop("review", None)
     task.pop("blocked", None)
     task.pop("review_hint", None)
+    task.pop("recheck", None)
     task.update(volume=args.volume, approver=os.getuid(), approved=now(), state="approved")
     task["approval"] = approval(state, task, policy)
 
@@ -413,6 +414,32 @@ def dispatch(root, state, jobs, retries, save_state, lease, policy=DEFAULT, *, o
         if not queue:
             break
     return int(failed)
+
+
+def reverify(root, state, task, policy, persist, lease):
+    """Retry the verifier once, preserving the original failure and Operator ledger."""
+    if task["state"] != "failed" or "recheck" in task or not task["runs"]:
+        raise ValueError("Expected a failed candidate without a previous recheck")
+    if task["approval"] != approval(state, task, policy):
+        raise ValueError("Stale approval")
+    current(task, state, policy)
+    ref, patch = reviews.failed_candidate(root, state, task, policy.task_bytes(task))
+    if "allowed_files" in task:
+        check_scope(root / "objects.git", ref.base, apply_tree(root, ref.base, patch), task["allowed_files"])
+    run = root / ref.run
+    cmd = runner(root, state, ref.base, "--verify-patch", run / "changes.patch",
+                 "--verify-sha256", ref.patch_sha256, "--output", run / "recheck")
+    task.update(state="running", stage="reverification", recheck=asdict(ref))
+    persist()
+    if run_child(cmd, lease):
+        task.pop("stage", None)
+        task.update(state="failed", blocked="Reverification failed")
+        persist()
+        raise ValueError("Reverification failed. Inspect both verifier logs.")
+    recover_task(root, state, task, policy)
+    persist()
+    if task["state"] != "review":
+        raise ValueError("Inconsistent reverification evidence")
 
 
 def approved_candidate(root, state, task, policy):
@@ -623,9 +650,8 @@ def prepare_correction(root, state, key, policy, grant):
     options = argparse.Namespace(volume=task["volume"], simple="worker" in task,
                                  reuse=True, interactive=False, id=key, grant_required="correction")
     approve_task(root, state, revised, options, policy)
-    task.update(revised)
-    task.pop("review", None)
-    grant.setdefault("corrections", {})[key] = task["approval"]
+    state["tasks"][key] = revised
+    grant.setdefault("corrections", {})[key] = revised["approval"]
 
 
 def execute_grant(root, state, args, policy, persist, lease, until, grant):
@@ -825,6 +851,9 @@ def main(policy=DEFAULT, argv=None):
                 publish(root, state, args.approved_head, policy)
             else:
                 task = state["tasks"][args.id]
+                if args.action == "reverify":
+                    reverify(root, state, task, policy, persist, lease)
+                    return 0
                 if args.action == "approve":
                     approve_task(root, state, task, args, policy)
                 elif args.action == "reject":

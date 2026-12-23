@@ -76,3 +76,9 @@ class PublicationTests(Fixture):
             with self.subTest(matches=matches), self.assertRaises(ValueError):
                 self.publish(Mock(return_value=matches))
         self.assertNotIn(self.branch.encode(), self.run_git(self.remote, "show-ref"))
+
+    def test_explicit_recheck_disclosed_without_raw_evidence(self):
+        self.state["tasks"]["one"]["recheck"] = dict(run="private")
+        body = publication.request(self.state, True)["body"]
+        self.assertIn("Earlier verification failed for 1", body)
+        self.assertNotIn("private", body)
