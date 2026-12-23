@@ -6,23 +6,32 @@ import re
 import subprocess
 import sys
 
-from runtime import image_id, local_docker
+from runtime import image_id, local_docker, model_options, project_config, role_settings, worker_flags
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--repo", type=Path, default=Path.cwd())
     parser.add_argument("--base", default="HEAD")
+    model_options(parser)
     parser.add_argument("--image", required=True)
     parser.add_argument("--output", type=Path, required=True)
-    parser.add_argument("--jobs", type=int, default=2)
+    parser.add_argument("--jobs", type=int)
     parser.add_argument("--assignment", nargs=2, metavar=("TASK_FILE", "AUTH_VOLUME"),
                         action="append", required=True)
     args = parser.parse_args()
     repo = args.repo.resolve()
     output = args.output.resolve()
-    if args.jobs < 1 or output.is_relative_to(repo):
-        parser.error("Use positive --jobs and a new output directory outside the checkout")
+    try:
+        config = project_config(repo)
+        flags = worker_flags(role_settings(config, "operator", args))
+        flags.extend(["--verification-network", config["verification"]["network"]])
+    except (OSError, ValueError) as error:
+        parser.error(str(error))
+    if args.jobs is None:
+        args.jobs = config["dispatch"]["jobs"]
+    if not 1 <= args.jobs <= 16 or output.is_relative_to(repo):
+        parser.error("Use 1–16 jobs and a new output directory outside the checkout")
     tasks = set()
     volumes = set()
     assignments = []
@@ -46,7 +55,7 @@ def main():
     for index, (task, volume) in enumerate(assignments, 1):
         destination = output / f"{index}-{task.stem}"
         commands.append([sys.executable, str(Path(__file__).with_name("run.py")),
-                         "--repo", str(repo), "--base", base, "--image", image,
+                         "--repo", str(repo), "--base", base, "--image", image, *flags,
                          "--auth-volume", volume, "--task", str(task),
                          "--output", str(destination)])
     output.mkdir(mode=0o700)

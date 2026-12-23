@@ -36,11 +36,15 @@ else:
     sys.exit(9)
 sys.exit(int(out.name.startswith('2-')))
 """)
+            repo = root / "repo"
+            subprocess.run(["git", "init", "-q", repo], env=env, check=True)
+            subprocess.run(["git", "-c", "user.name=Batch", "-c", "user.email=batch@example.org",
+                            "commit", "-qm", "base", "--allow-empty"], cwd=repo, env=env, check=True)
             tasks = [root / name for name in ("first.md", "second.md")]
             for task in tasks:
                 task.touch()
             cmd = [sys.executable, str(root / "parallel.py"), "--image", "fixture",
-                   "--repo", str(launcher.parents[2]), "--output", str(root / "batch"),
+                   "--repo", str(repo), "--output", str(root / "batch"),
                    "--assignment", str(tasks[0]), "volume1", "--assignment", str(tasks[1])]
             invalid = subprocess.run(cmd + ["volume1"], capture_output=True, env=env)
             self.assertEqual(invalid.returncode, 2)
