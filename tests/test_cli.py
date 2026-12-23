@@ -302,6 +302,9 @@ if test "$name" = final; then cat result extra > final; else echo "$name" > "$na
         self.assertFalse((self.root / "github").exists())
         epic, = json.loads(self.aura("list", "--json").stdout)["epics"]
         self.assertEqual(epic["integrated"], 3)
+        session = json.loads(self.aura("status", str(epic["epic"]), "--json").stdout)["session"]
+        self.assertEqual(session["usage"], dict(operators=3, reviews=2, tokens=46,
+                                               cached_input_tokens=10, unknown_usage=3))
         root = self.root / "state/aura" / digest(f"workflow:owner/project:{epic['epic']}".encode())
         state = json.loads((root / "state.json").read_bytes())
         self.assertEqual(state["public_title"], "Public")
@@ -351,3 +354,16 @@ if test "$name" = final; then cat result extra > final; else echo "$name" > "$na
         self.assertEqual(self.aura("update", "--local", revision).returncode, 0)
         self.assertEqual(self.aura("rollback").returncode, 0)
         self.assertEqual(lock.read_bytes(), original)
+
+    def test_unmetered_operator_blocks_further_calls_under_session_threshold(self):
+        self.assertEqual(self.aura("install").returncode, 0)
+        subprocess.run(["git", "branch", "-M", "main"], cwd=self.repo, check=True, env=self.env)
+        args = ("do", "private objective", "--hours", "1", "--epic", "77", "--allow", "result", "--session-tokens")
+        self.assertNotEqual(self.aura(*args, "0").returncode, 0)
+        self.assertNotEqual(self.aura(*args, "500").returncode, 0)
+        status = json.loads(self.aura("status", "77", "--json").stdout)
+        self.assertEqual(status["session"]["token_stop"], "missing_usage")
+        self.assertEqual(status["session"]["token_threshold"], 500)
+        self.assertEqual(status["reviewer_usage"]["sessions"], 0)
+        self.assertEqual(status["tasks"]["objective"]["attempts"], 1)
+        self.assertIn("missing usage", self.aura("status", "77").stdout)

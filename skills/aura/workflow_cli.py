@@ -9,6 +9,7 @@ from runtime import model_options
 def grant_options(auto, action):
     auto.add_argument("--hours", type=float, required=True)
     auto.add_argument("--allow", action="append", required=action == "do")
+    auto.add_argument("--session-tokens", type=int, help="Combined Operator and Reviewer threshold")
     auto.add_argument("--correct-once", action="store_true")
     auto.add_argument("--draft", action="store_true")
     auto.add_argument("--simple", action="store_true")
@@ -23,6 +24,8 @@ def grant_options(auto, action):
 
 
 def validate_grant_options(parser, args):
+    if args.action in ("auto", "do") and args.session_tokens is not None and args.session_tokens <= 0:
+        parser.error("--session-tokens must be positive")
     if args.action == "auto" and args.plan is None:
         if args.simple or args.title is not None or args.tokens is not None:
             parser.error("--simple, --title and --tokens require a new local plan")

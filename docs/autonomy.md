@@ -134,6 +134,26 @@ against the new session's correction limit.
   already sent can finish after cancellation. Status reports durable Reviewer usage separately.
   Operator thresholds exclude Reviewer sessions. No automatic account or model fallback.
 
+## Limit provider calls by reported usage
+
+Use `--session-tokens N` on `do` or `auto` to stop starting new provider
+calls once this invocation reports N tokens across Operators and Reviewers.
+A shared review counts once. Cached input is included once. The existing
+`--tokens` option still tightens the project’s Operator threshold for
+a new epic, which persists across invocations. Both limits can apply.
+
+```sh
+aura auto 43 --hours 2 --allow src/parser.py --session-tokens 80000
+```
+
+The example checks reported usage before each Operator wave, Reviewer
+session and correction. A wave or a single call can exceed the threshold.
+Missing usage blocks further calls when the threshold is set. Verification
+and integration of already approved candidates can still finish. If review
+is pending, resume with a fresh authorization and a new session threshold
+to reuse the candidate. AURA cannot measure remaining subscription time
+or enforce a provider billing cap.
+
 ## Observe and stop a session
 
 From a second terminal in the project use these commands.
@@ -151,6 +171,11 @@ uses schema 1. It excludes prompts, raw errors, patches, findings, account
 identifiers and log paths. It still includes repository and task names,
 commit IDs and the PR URL. Treat it as project data. The lower-level
 `workflow.py status` command still prints private state.
+
+For new sessions, `session.usage` shows Operator attempts, Reviewer
+sessions, combined tokens and unmetered calls belonging to that invocation.
+`session.token_stop` records a skipped call because usage was missing or
+the threshold was reached.
 
 Each task's `operator_usage` counts all attempts. `repeat_usage` is the
 subset after the first attempt, including corrections. Both include

@@ -91,6 +91,8 @@ def options(args, project):
             flags.extend(["--jobs", str(args.jobs)])
             if args.shared_review:
                 flags.append("--shared-review")
+        if args.session_tokens is not None:
+            flags.extend(["--session-tokens", str(args.session_tokens)])
         if args.correct_once:
             flags.append("--correct-once")
         if args.draft:

@@ -5,6 +5,7 @@ from pathlib import Path
 import time
 
 import autonomy
+from usage import reviewer_usage, session_usage, summarize, usage_summary
 
 HINTS = {
     "authentication": "check login",
@@ -12,43 +13,6 @@ HINTS = {
     "quota": "check remaining allowance",
     "rate_limit": "check rate limits",
 }
-
-
-def summarize(reports):
-    tokens = cached = unknown = 0
-    for usage in reports:
-        try:
-            inputs, outputs = usage["input_tokens"], usage["output_tokens"]
-            reused = usage.get("cached_input_tokens", 0)
-            if any(type(n) is not int or n < 0 for n in (inputs, outputs, reused)):
-                raise ValueError("Invalid token usage")
-        except (ValueError, KeyError, TypeError):
-            unknown += 1
-        else:
-            cached += reused
-            tokens += inputs + outputs
-    return dict(tokens=tokens, cached_input_tokens=cached, unknown_usage=unknown)
-
-
-def usage_summary(attempts):
-    def reports():
-        for attempt in attempts:
-            try:
-                yield json.loads(Path(attempt["result"]).read_bytes())["usage"]
-            except (FileNotFoundError, ValueError, KeyError, TypeError):
-                yield None
-
-    return dict(attempts=len(attempts), estimated_cents=sum(a["cents"] for a in attempts),
-                **summarize(reports()))
-
-
-def reviewer_usage(state):
-    sessions = {entry["id"]: entry.get("usage") for entry in state.get("review_sessions", [])}
-    # Prior releases kept a verdict per assignment. One shared review counts once.
-    for task in state["tasks"].values():
-        for record in task.get("reviews", []):
-            sessions.setdefault(record["session"], None)
-    return dict(sessions=len(sessions), **summarize(sessions.values()))
 
 
 def next_action(task, active, waiting):
@@ -98,6 +62,9 @@ def snapshot(root, state, now=None):
         session = dict(id=grant["id"], status="running" if active else status,
                        started=grant["started"], draft=grant["draft"], jobs=grant.get("jobs", 1),
                        shared_review=grant.get("shared_review", False))
+        if "session_tokens" in grant:
+            session.update(usage=session_usage(state, grant), token_threshold=grant["session_tokens"],
+                           token_stop=grant.get("token_stop"))
         if active and autonomy.cancel_path(root, grant["id"]).exists():
             session["status"] = "cancelling"
         if grant.get("expires"):
@@ -148,6 +115,14 @@ def render(data):
         left = session.get("remaining_seconds")
         remaining = f" · {left}s remaining" if left is not None else ""
         lines.append(f"Autonomy {session['status']}{remaining} · up to {session['jobs']} concurrent")
+        if "usage" in session:
+            usage = session["usage"]
+            ceiling = session["token_threshold"]
+            limit = f" of {ceiling:,}" if ceiling else ""
+            lines.append(f"Session {usage['tokens']:,}{limit} reported tokens across both roles"
+                         f" · {usage['unknown_usage']} unmetered")
+            if session["token_stop"]:
+                lines.append("Session stopped new provider calls · " + session["token_stop"].replace("_", " "))
     for key, task in data["tasks"].items():
         parts = [key, task["stage"], f"{task['attempts']} attempts"]
         if task["attempts"]:

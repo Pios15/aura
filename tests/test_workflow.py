@@ -541,3 +541,34 @@ fi
             log.write_bytes(before)
         self.flow(*accept)
         self.assertEqual(self.status()["tasks"]["docs"]["state"], "integrated")
+
+    def test_session_threshold_pauses_before_review_and_resumes_without_operator(self):
+        from monitor import snapshot
+        root = self.efficiency_plan()
+        self.flow("approve", "docs", "--volume", "test", "--allow", "result")
+        args = ("auto", "--target", "main", "--hours", 1, "--session-tokens")
+        self.flow(*args, 12, ok=False)
+        state = self.status()
+        session = snapshot(root, state)["session"]
+        self.assertEqual(session["token_stop"], "threshold_reached")
+        self.assertEqual(session["usage"], dict(operators=1, reviews=0, tokens=12,
+                                               cached_input_tokens=7, unknown_usage=0))
+        self.assertEqual(state["tasks"]["docs"]["state"], "review")
+        self.flow(*args, 10)
+        state = self.status()
+        session = snapshot(root, state)["session"]
+        self.assertEqual(session["usage"], dict(operators=0, reviews=1, tokens=23,
+                                               cached_input_tokens=5, unknown_usage=0))
+        self.assertEqual(state["usage"]["attempts"], 1)
+        self.assertEqual(state["tasks"]["docs"]["state"], "integrated")
+
+    def test_reviewer_usage_prevents_automatic_correction_at_threshold(self):
+        self.efficiency_plan()
+        self.flow("approve", "docs", "--volume", "test", "--allow", "result")
+        self.env["VERDICT_docs"] = "changes_requested"
+        self.flow("auto", "--target", "main", "--hours", 1, "--correct-once", "--session-tokens", 35, ok=False)
+        state = self.status()
+        self.assertEqual(state["grants"][-1]["token_stop"], "threshold_reached")
+        self.assertEqual(state["tasks"]["docs"]["review"]["verdict"], "changes_requested")
+        self.assertEqual(state["usage"]["attempts"], 1)
+        self.assertNotIn("corrections", state["grants"][-1])

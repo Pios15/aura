@@ -23,7 +23,7 @@ import scheduler
 import workflow_cli
 from contracts import AttemptResult, Decision, STATE_VERSION, load_state, read_result
 from issues import github, requests
-from monitor import reviewer_usage, usage_summary
+from usage import check_session_budget, reviewer_usage, usage_summary
 from runtime import LIMIT_DEFAULTS, DISPATCH_DEFAULTS, project_config, role_settings, worker_flags
 from runtime import claims, digest, image_id, local_docker, output, save, state_dir
 
@@ -283,7 +283,7 @@ def check_budget(limits, period, attempts, count):
         raise ValueError(f"{period} token threshold reached or usage unavailable")
 
 
-def reserve_wave(root, state, queue, policy, *, durable=False):
+def reserve_wave(root, state, queue, policy, *, durable=False, grant=None):
     limits = state.get("limits", LIMIT_DEFAULTS)
     pending = []
     for key, task in queue:
@@ -296,6 +296,9 @@ def reserve_wave(root, state, queue, policy, *, durable=False):
         name = key + "-" + uuid.uuid4().hex
         pending.append(dict(result=str(root / name / "result.json"), cents=limits["attempt_cost_cents"]))
     if pending:
+        if grant:
+            for entry in pending:
+                entry["grant_id"] = grant["id"]
         attempts = state.setdefault("attempts", [])
         check_budget(limits, "epic", attempts, len(pending))
         with claims("daily-budget"):
@@ -372,7 +375,7 @@ def dispatch(root, state, jobs, retries, save_state, lease, policy=DEFAULT, *, o
         work = []
         if attempt:
             show_usage(state)
-        reservations = reserve_wave(root, state, queue, policy, durable=True)
+        reservations = reserve_wave(root, state, queue, policy, durable=True, grant=grant)
         for (key, task), reservation in zip(queue, reservations):
             task["state"] = "running"
             task["run_base"] = state["head"]
@@ -452,7 +455,7 @@ def approved_candidate(root, state, task, policy):
     return reviews.candidate(root, state, task, policy.task_bytes(task))
 
 
-def review_tasks(root, state, keys, policy, persist, provider=codex_provider):
+def review_tasks(root, state, keys, policy, persist, provider=codex_provider, *, grant=None):
     candidates = {}
     for key in keys:
         task = state["tasks"][key]
@@ -467,6 +470,8 @@ def review_tasks(root, state, keys, policy, persist, provider=codex_provider):
     settings = state.get("reviewer") or project_config(Path.cwd())["reviewer"]
     session = uuid.uuid4().hex
     entry = dict(id=session, provider=provider.NAME, tasks=keys, started=now(), usage=None)
+    if grant:
+        entry["grant_id"] = grant["id"]
     state.setdefault("review_sessions", []).append(entry)
     for key in keys:
         task = state["tasks"][key]
@@ -615,7 +620,9 @@ def autonomous(root, state, args, policy, persist, lease, until, session):
     if args.shared_review and args.jobs < 2:
         raise ValueError("Shared review requires a parallel wave")
     expires = datetime.now(timezone.utc) + timedelta(seconds=until - time.monotonic())
-    grant = dict(id=session, jobs=args.jobs, shared_review=args.shared_review, uid=os.getuid(), started=now(), hours=args.hours, expires=expires.isoformat(),
+    grant = dict(id=session, session_tokens=args.session_tokens, jobs=args.jobs,
+                 shared_review=args.shared_review, uid=os.getuid(), started=now(),
+                 hours=args.hours, expires=expires.isoformat(),
                  github=state["github"], target=state["target"], epic=state["epic"],
                  paths=paths, draft=args.draft, correct_once=args.correct_once, base=state["base"], head=state["head"],
                  approvals={key: t["approval"] for key, t in tasks.items() if "approval" in t})
@@ -677,6 +684,7 @@ def execute_grant(root, state, args, policy, persist, lease, until, grant):
             return
         print(", ".join(keys), "dispatch", flush=True)
         try:
+            check_session_budget(state, grant)
             dispatch(root, state, args.jobs, 0, persist, lease, policy,
                      only=set(keys), grant=grant, until=until)
         except failures as error:
@@ -686,7 +694,8 @@ def execute_grant(root, state, args, policy, persist, lease, until, grant):
         for group in scheduler.review_groups(tasks, keys, args.shared_review):
             autonomy.checkpoint(root, grant)
             try:
-                review_tasks(root, state, group, policy, persist)
+                check_session_budget(state, grant)
+                review_tasks(root, state, group, policy, persist, grant=grant)
             except failures as error:
                 park(group, error)
 
@@ -725,6 +734,7 @@ def execute_grant(root, state, args, policy, persist, lease, until, grant):
             if (args.correct_once and key not in grant.get("corrections", {}) and not task.get("blocked")
                     and task.get("review", {}).get("verdict") == "changes_requested"):
                 try:
+                    check_session_budget(state, grant)
                     prepare_correction(root, state, key, policy, grant)
                     persist()
                 except failures as error:
