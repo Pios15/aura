@@ -352,6 +352,10 @@ the generated feature branch and existing PRs before writing. A create-only
 Git lease prevents updating an existing feature branch, even if another
 writer creates it while AURA is publishing. The PR receipt must match the
 approved head, target SHA, repositories, branch names and draft setting.
+Repeating a completed publication returns the saved URL locally. It does
+not refresh the PR state. Legacy publication intents without a recorded
+URL may have reached GitHub. Inspect the branch and PR before using
+`aura reconcile-pr EPIC --confirm-absent` if no PR exists.
 
 If the response to a PR creation is lost, retry the same publication.
 AURA adopts a matching open PR without creating a second one. If GitHub

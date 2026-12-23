@@ -61,9 +61,22 @@ def request(state, draft):
                 body=summary + "\n\n" + checks)
 
 
+def receipt(state, draft):
+    prior = state.get("publication", {})
+    if prior and (prior["sha"] != state["head"] or prior["branch"] != branch_name(state)
+                  or prior.get("draft", False) is not draft):
+        raise ValueError("Retry with the originally approved head and publication mode")
+    return prior.get("url")
+
+
+def uncertain(prior):
+    # Older workflows recorded a single intent before both writes.
+    return bool(prior) and prior.get("phase") in (None, "creating") and not prior.get("url")
+
+
 def reconcile_absent(root, state, github):
     prior = state.get("publication", {})
-    if (prior.get("phase") != "creating" or prior.get("url") or prior["sha"] != state["head"]
+    if (not uncertain(prior) or prior["sha"] != state["head"]
             or prior["branch"] != branch_name(state)):
         raise ValueError("No outstanding PR creation for this head")
     if find(state, github):
@@ -77,9 +90,10 @@ def deliver(root, state, git, github, url, now, draft, grant):
     if branch == state["target"]:
         raise ValueError("Refusing to push to the target")
     prior = state.get("publication", {})
-    if prior and (prior["sha"] != state["head"] or prior["branch"] != branch
-                  or prior.get("draft", False) != draft):
-        raise ValueError("Retry with the originally approved head and publication mode")
+    recorded = receipt(state, draft)
+    if recorded:
+        print(recorded)
+        return
     repo = root / "objects.git"
     ref = "refs/heads/" + branch
     existing = git(repo, "ls-remote", "--refs", url, ref).split()
@@ -90,7 +104,7 @@ def deliver(root, state, git, github, url, now, draft, grant):
         validate_pr(matches[0], state, draft)
         if not existing:
             raise ValueError("The PR branch is missing")
-    elif prior.get("phase") == "creating":
+    elif uncertain(prior):
         raise ValueError("PR creation outcome unknown. Inspect GitHub before confirming absence.")
     intent = dict(sha=state["head"], approver=os.getuid(), approved=now(), branch=branch,
                   draft=draft, grant=grant["id"] if grant else None)

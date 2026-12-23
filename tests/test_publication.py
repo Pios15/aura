@@ -82,3 +82,26 @@ class PublicationTests(Fixture):
         body = publication.request(self.state, True)["body"]
         self.assertIn("Earlier verification failed for 1", body)
         self.assertNotIn("private", body)
+
+    def test_completed_receipt_is_local_and_bound_to_head_branch_and_mode(self):
+        from workflow import publish
+        self.state["tasks"]["one"]["state"] = "integrated"
+        prior = dict(sha=self.head, branch=self.branch, url=self.pr["html_url"])
+        self.state["publication"] = prior
+        publish(self.root, self.state, self.head)
+        for override in (dict(sha=self.base), dict(branch="wrong"), dict(draft=True)):
+            self.state["publication"] = dict(prior, **override)
+            with self.assertRaisesRegex(ValueError, "originally approved"):
+                publish(self.root, self.state, self.head)
+
+    def test_legacy_incomplete_intent_requires_explicit_reconciliation(self):
+        self.state["publication"] = dict(sha=self.head, branch=self.branch)
+        api = Mock(return_value=[])
+        def local(repo, action, *args):
+            self.assertEqual(action, "ls-remote")
+            return b""
+        with self.assertRaisesRegex(ValueError, "unknown"):
+            publication.deliver(self.root, self.state, local, api, "remote", now, False, None)
+        self.assertEqual(api.call_count, 1)
+        publication.reconcile_absent(self.root, self.state, api)
+        self.assertEqual(self.state["publication"]["phase"], "confirmed_absent")

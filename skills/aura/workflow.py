@@ -558,8 +558,9 @@ def check_scope(repo, base, head, paths):
 def publish(root, state, approved_head, policy=DEFAULT, *, draft=False, grant=None):
     if approved_head != state["head"] or any(t["state"] != "integrated" for t in state["tasks"].values()):
         raise ValueError("Publication requires review and combined verification of every assignment")
-    if state.get("publication", {}).get("url"):
-        print(state["publication"]["url"])
+    recorded = publication.receipt(state, draft)
+    if recorded:
+        print(recorded)
         return
     for task in state["tasks"].values():
         current(task, state, policy)
