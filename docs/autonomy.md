@@ -1,7 +1,8 @@
 # Unattended execution
 
-Experimental. Use a trusted project with the default policy and a working
-Operator volume in slot 1. Custom adapters continue to use guided execution.
+Experimental. Use a trusted project and a working Operator login volume.
+The default policy supports new local objectives and batches. Project
+adapters remain guided unless they [opt into existing-epic execution](guide.md#adapter-autonomy-api-1).
 Do not bypass a project's adapter to enable unattended mode. Before
 starting, run [the full local readiness check](guide.md#check-local-readiness)
 for the Operator slots you intend to use.

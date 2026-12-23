@@ -52,7 +52,7 @@ thresholds and optional draft PRs.
    Test expired credentials, unsupported models, missing usage and cancellation.
 2. Exercise publication in a disposable repository with restricted credentials.
    Simulate a moved target, lost response and competing branch creation.
-3. Define an explicit opt-in contract for project adapters. Preserve their
+3. Trial the [adapter opt-in](docs/guide.md#adapter-autonomy-api-1) with a real consumer. Preserve its
    issue validation, file restrictions, verifier and publication vetoes.
    Keep adapters in guided mode until they pass the same contract tests.
 4. Validate [offline verification](docs/guide.md#offline-verification) with

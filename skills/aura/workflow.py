@@ -1,7 +1,8 @@
 """Plan, dispatch, review, integrate and publish a durable AURA epic."""
 import argparse
-from dataclasses import asdict, dataclass
 from concurrent.futures import ThreadPoolExecutor
+from copy import deepcopy
+from dataclasses import asdict, dataclass
 from datetime import datetime, timedelta, timezone
 import json
 import os
@@ -81,6 +82,10 @@ class Policy:
     def configure_operator(self):
         return OperatorOptions()
 
+    def authorize_session(self, state: dict, grant: dict) -> bool:
+        """Custom policies must explicitly approve each proposed unattended session."""
+        return False
+
     def before_dispatch(self, state, key, task):
         pass
 
@@ -92,6 +97,7 @@ class Policy:
 
 
 DEFAULT = Policy()
+AUTONOMY_API = 1
 
 
 def initialize(args, root, policy=DEFAULT, *, local=None):
@@ -390,7 +396,9 @@ def dispatch(root, state, jobs, retries, save_state, lease, policy=DEFAULT, *, o
             cmd = runner(root, state, task["run_base"], "--task", taskfile,
                          "--auth-volume", task["volume"], "--output", root / destination, task=task)
             if grant:
-                cmd.extend(["--until", str(until), "--isolated-codex"])
+                cmd.extend(["--until", str(until)])
+                if "--isolated-codex" not in state["operator_flags"]:
+                    cmd.append("--isolated-codex")
             for path in task.get("allowed_files", grant["paths"] if grant else ()):
                 cmd.extend(["--allow", path])
             work.append((key, task, cmd))
@@ -631,9 +639,14 @@ def autonomous(root, state, args, policy, persist, lease, until, session):
         raise ValueError("Configured target differs from planned target")
     tasks = state["tasks"]
     paths = autonomy.session_paths(tasks, args.allow)
-    if args.allow is None:
+    if policy is not DEFAULT:
+        if state.get("schema_version") != STATE_VERSION or any(not t.get("allowed_files") for t in tasks.values()):
+            raise ValueError("Custom autonomy requires a current plan and scoped approvals for every task")
+        if "--isolated-codex" not in state["operator_flags"]:
+            raise ValueError("Custom autonomy requires isolated Codex in the pinned Operator settings")
+    if args.allow is None or policy is not DEFAULT:
         for key, task in tasks.items():
-            if task.get("approval") != approval(state, task, policy):
+            if not task.get("approval") or task["approval"] != approval(state, task, policy):
                 raise ValueError(f"Stale approval for {key}")
     if not 1 <= args.jobs <= state.get("dispatch", DISPATCH_DEFAULTS)["jobs"]:
         raise ValueError("Choose positive concurrency within the plan's pinned jobs limit")
@@ -646,6 +659,11 @@ def autonomous(root, state, args, policy, persist, lease, until, session):
                  github=state["github"], target=state["target"], epic=state["epic"],
                  paths=paths, draft=args.draft, correct_once=args.correct_once, base=state["base"], head=state["head"],
                  approvals={key: t["approval"] for key, t in tasks.items() if "approval" in t})
+    if policy is not DEFAULT:
+        grant.update(policy=policy.name, autonomy_api=AUTONOMY_API)
+        authorize = getattr(policy, "authorize_session", None)
+        if not callable(authorize) or authorize(deepcopy(state), deepcopy(grant)) is not True:
+            raise ValueError("Project policy declined the autonomous session")
     with autonomy.session_lease(root, session):
         state.setdefault("grants", []).append(grant)
         persist()
@@ -817,8 +835,9 @@ def main(policy=DEFAULT, argv=None):
                 return 0
             path = root / "state.json"
             if args.action in ("auto", "do"):
-                if policy is not DEFAULT:
-                    raise ValueError("Custom policy requires an explicit autonomy integration")
+                if policy is not DEFAULT and (args.action != "auto" or args.plan is not None
+                                              or not policy.name or policy.name == DEFAULT.name):
+                    raise ValueError("Custom autonomy requires an existing epic and a named project policy")
                 session = uuid.uuid4().hex
                 with autonomy.deadline(args.hours, autonomy.cancel_path(root, session)) as until:
                     if args.action == "do" or args.plan is not None:
@@ -828,8 +847,9 @@ def main(policy=DEFAULT, argv=None):
                         initialize(plan, root, policy, local=local)
                         print(f"Local epic {args.epic} · aura watch {args.epic}", flush=True)
                     state = load_state(path, args.github, args.epic)
-                    if (state.get("policy") != "default" or state.get("operator_flags") != []
-                            or state["github"] != args.github or state["epic"] != args.epic):
+                    if (state.get("policy") != policy.name
+                            or state.get("operator_flags") != policy.configure_operator().flags()
+                            or (policy is not DEFAULT and state.get("local_objective"))):
                         raise ValueError("Incompatible autonomous plan")
                     return autonomous(root, state, args, policy, lambda: save(path, state), lease, until, session)
             state = load_state(path, args.github, args.epic)

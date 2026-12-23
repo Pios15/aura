@@ -381,3 +381,116 @@ if test "$name" = final; then cat result extra > final; else echo "$name" > "$na
         self.assertEqual(status["reviewer_usage"]["sessions"], 0)
         self.assertEqual(status["tasks"]["objective"]["attempts"], 1)
         self.assertIn("missing usage", self.aura("status", "77").stdout)
+
+    def install_project_policy(self, api="1"):
+        self.project["adapter"] = "policy.py"
+        (self.repo / ".aura/project.json").write_text(json.dumps(self.project))
+        (self.repo / "policy.py").write_text("AUTONOMY_API = " + api + "\n" + """
+import os
+from pathlib import Path
+import workflow
+
+def prepare_host():
+    os.environ["XDG_STATE_HOME"] = str(Path.home() / "project-state")
+
+def event(name):
+    with (Path.home() / "hooks").open("a") as out:
+        print(name, file=out)
+    if os.getenv("VETO") == name:
+        raise ValueError("project veto")
+
+class Project(workflow.Policy):
+    name = "fixture-v1"
+
+    def configure_operator(self):
+        return workflow.OperatorOptions(read_only=True, isolated_codex="UNISOLATED" not in os.environ)
+
+    def validate_issue(self, repo, number, title, body):
+        assert number == 7
+        event("issue")
+        return os.getenv("ISSUE_REV", "original")
+
+    def authorize_session(self, state, grant):
+        event("session")
+        assert grant["policy"] == self.name
+        assert state["tasks"]["docs"]["allowed_files"] == ["result"]
+        # The hook receives snapshots, so mutations cannot change the run.
+        grant["paths"].clear()
+        state["tasks"].clear()
+        return {"true": True, "false": False, "integer": 1}.get(os.getenv("ALLOW"))
+
+    def before_dispatch(self, state, key, task):
+        event("dispatch")
+
+    def validate_candidate(self, root, state, key, task, patch, approved_hash):
+        event("candidate")
+
+    def before_publish(self, state, approved_head):
+        event("publish")
+
+def run_aura(entry_dir, args):
+    flags = list(args.options)
+    if args.action == "plan":
+        flags.extend(["--target", "main"])
+    workflow.publication.verify_target = lambda *a: "fixture"
+    workflow.publication.deliver = lambda *a: event("remote")
+    return workflow.main(Project(), ["--github", "owner/project", "--epic", str(args.epic),
+                                     args.action, *flags])
+""")
+        task = dict(id="docs", title="docs", scope="demo", acceptance="demo", verification="demo", issue=7)
+        (self.repo / "plan.json").write_text(json.dumps([task]))
+        self.assertEqual(self.aura("install").returncode, 0)
+
+    def test_adapter_autonomy_requires_declared_api_and_existing_scoped_plan(self):
+        auto = ("auto", "71", "--hours", "1", "--allow", "result")
+        for version in ("None", "True", "2"):
+            self.install_project_policy(version)
+            denied = self.aura(*auto)
+            self.assertNotEqual(denied.returncode, 0)
+            self.assertIn("no autonomous execution contract", denied.stderr)
+        self.install_project_policy()
+        for flags in (("do", "task", "--hours", "1", "--allow", "result"),
+                      (*auto, "--plan", "plan.json")):
+            self.assertIn("existing approved epic", self.aura(*flags).stderr)
+        self.assertEqual(self.aura("plan", "71").returncode, 0)
+        self.assertEqual(self.aura("approve", "71", "docs").returncode, 0)
+        self.env["ALLOW"] = "true"
+        self.assertIn("scoped approvals", self.aura(*auto).stderr)
+        self.env["UNISOLATED"] = "1"
+        self.assertEqual(self.aura("plan", "72").returncode, 0)
+        self.assertEqual(self.aura("approve", "72", "docs", "--allow", "result").returncode, 0)
+        self.assertIn("requires isolated Codex", self.aura("auto", "72", "--hours", "1").stderr)
+        del self.env["UNISOLATED"]
+        self.assertIn("Incompatible", self.aura("auto", "72", "--hours", "1").stderr)
+        self.assertNotIn("session", (self.root / "hooks").read_text())
+
+    def test_adapter_grant_vetoes_and_resume_use_the_same_policy(self):
+        self.install_project_policy()
+        self.assertEqual(self.aura("plan", "71").returncode, 0)
+        self.assertEqual(self.aura("approve", "71", "docs", "--allow", "result").returncode, 0)
+        auto = ("auto", "71", "--hours", "1", "--draft")
+        def status():
+            return json.loads(self.aura("status", "71", "--json").stdout)
+        for permission in ("false", "integer", "missing"):
+            self.env["ALLOW"] = permission
+            self.assertIn("declined", self.aura(*auto).stderr)
+            self.assertIsNone(status()["session"])
+        self.env["ALLOW"] = "true"
+        self.env["ISSUE_REV"] = "edited"
+        self.assertNotEqual(self.aura(*auto).returncode, 0)
+        self.assertEqual(status()["usage"]["attempts"], 0)
+        del self.env["ISSUE_REV"]
+        for veto, attempts, stage in (("dispatch", 0, "approved"), ("candidate", 1, "review"),
+                                     ("publish", 1, "integrated")):
+            self.env["VETO"] = veto
+            result = self.aura(*auto)
+            self.assertNotEqual(result.returncode, 0)
+            data = status()
+            self.assertEqual(data["usage"]["attempts"], attempts, result.stderr)
+            self.assertEqual(data["tasks"]["docs"]["state"], stage, result.stderr)
+            self.assertNotIn("remote", (self.root / "hooks").read_text())
+        self.assertEqual(data["reviewer_usage"]["sessions"], 1)
+        self.env["ALLOW"] = "false"
+        self.assertIn("declined", self.aura(*auto).stderr)
+        self.assertEqual(self.aura("evidence", "71").returncode, 0)
+        self.assertNotIn("remote", (self.root / "hooks").read_text())

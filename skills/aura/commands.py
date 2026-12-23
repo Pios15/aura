@@ -67,7 +67,7 @@ def review_options(action, root, state, task_id):
     return [task_id, "--patch-sha256", digest(patch)]
 
 
-def options(args, project):
+def options(args, project, *, adapter=None):
     action = args.action
     if action == "list":
         monitor.list_epics(state_dir(), project["github"].lower(), args.json)
@@ -83,7 +83,11 @@ def options(args, project):
         return flags
     if action in ("auto", "do"):
         if project.get("adapter"):
-            raise ValueError("This adapter has no autonomous execution contract")
+            api = getattr(adapter, "AUTONOMY_API", None)
+            if type(api) is not int or api != workflow.AUTONOMY_API:
+                raise ValueError("This adapter has no autonomous execution contract")
+            if action != "auto" or args.plan is not None:
+                raise ValueError("Adapters require an existing approved epic for auto")
         flags = ["--hours", str(args.hours), "--target", project["target"]]
         for path in args.allow or ():
             flags.extend(["--allow", path])
@@ -225,7 +229,7 @@ def main(argv):
             return doctor(project, argv[1:])
         args = parse(argv)
         adapter = load_adapter(project)
-        flags = options(args, project)
+        flags = options(args, project, adapter=adapter)
         if flags is None:
             return
         if args.action == "approve" and sys.stdin.isatty():

@@ -463,6 +463,57 @@ read-only image, home tmpfs, isolated Codex configuration and an explicit
 the Operator and increases kernel exposure. Use it only where nested
 Bubblewrap requires it. Verification retains Docker's default filter.
 
+### Adapter autonomy API 1
+
+An existing adapter keeps its guided behavior. To support `aura auto EPIC`,
+review the adapter and its imports, change the policy name for new plans
+and explicitly enable the contract in the trusted adapter module. Retain
+the adapter's `prepare_host()` and `run_aura(directory, args)` routes.
+Forward `auto` with its exact `args.options` to `workflow.main` using the
+same project policy, repository and epic as guided execution.
+
+This example extends a project policy that already binds approved issues,
+validates candidate paths and pins isolated Codex in `configure_operator()`.
+It allows local integration only, with one Operator at a time.
+
+```python
+AUTONOMY_API = 1
+
+class ProjectPolicy(ExistingPolicy):
+    name = "project-v2"
+
+    def authorize_session(self, state, grant):
+        return (
+            state["target"] == "develop"
+            and grant["hours"] <= 2
+            and grant["jobs"] == 1
+            and not grant["draft"]
+            and not grant["correct_once"]
+            and 0 < (grant["session_tokens"] or 0) <= 80000
+            and all(task["issue"] and task["revision"] for task in state["tasks"].values())
+        )
+```
+
+The hook receives copies of the saved state and proposed grant before
+the session is recorded or any work starts. Only the boolean `True` permits
+execution. A policy can also raise `ValueError` with a safe explanation.
+A grant identifies the policy, repository, epic, target, base, current
+head, paths, approvals, duration, parallelism and optional actions.
+Review these inputs against project rules on every invocation, including
+resumption. Keep account checks and external side effects out of the hook.
+
+Use a current plan with a distinct policy name and explicit `--allow`
+at approval for every assignment. Pinned Operator options must include
+`isolated_codex=True`. AURA checks the policy name, Operator flags and
+execution approval hashes. Existing issue checks, dispatch, integration
+and publication vetoes remain active. `do` and `auto --plan` cannot create
+local plans through adapters. The project still owns its planning process.
+
+Before enabling this on a real project, test denied grants, stale issues,
+corrections, cancellation, recovery and publication vetoes with synthetic
+inputs. Adapter code is trusted host code. Its local registration covers
+the adapter file and project settings, and does not pin transitive imports.
+
 ## Durable workflow budget
 
 Set integer fields in `limits` in the project config before planning. Plans

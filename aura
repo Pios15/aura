@@ -28,7 +28,7 @@ HELP = """AURA · run from the project root
                              Start a reviewed local plan without issues
   aura auto 42 --hours 4 [--allow FILE] [--jobs 2 --shared-review]
                              [--session-tokens N] [--correct-once] [--draft]
-                             Run approved work under the default policy
+                             Run approved work under a compatible policy
 
   aura preview 42            Preview assignments from plan.json
   aura create-issues 42      Create the reviewed GitHub issues
