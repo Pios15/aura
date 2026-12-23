@@ -1,209 +1,87 @@
 # AURA
 
-**Autonomous Unattended Repository Automation** is a Codex plugin for
-setting up isolated workers, coordinating approved assignments, and reviewing
-their results.
+AURA coordinates AI coding work in isolated containers. Give it a scoped
+assignment and it produces a patch, runs the project's verifier, requests
+an independent review and checks the combined commit. You control merges.
 
-## Install from a local checkout
+AURA uses Python, Git, local rootless Docker on Linux and Codex. GitHub
+publication uses the host's Git credentials and GitHub CLI. Distributed
+under the [MIT license](LICENSE).
 
-Run these commands from the AURA checkout.
+## Start here
 
-```sh
-codex plugin marketplace add .
-codex plugin add aura@aura-dev
-```
-
-Open Codex in your target project. Ask it to use the AURA setup skill to
-inspect your build and CI configuration and generate a matching worker image
-and verification command. You can also install `skills/aura/` and
-`skills/aura-review/` as standalone Codex skills.
-
-The **Coordinator** uses the AURA skill to plan and delegate. The **Operator**
-runs in rootless Docker through the Python runner. The **Reviewer** uses the
-AURA review skill in a fresh Codex session to check the Operator's patch and
-verification evidence against the approved assignment.
-
-## First project
-
-In Codex, ask “Use AURA to set up this repository and smoke-test its worker
-with the same verification command our CI uses.” Review and commit the
-generated files. From the target checkout, build the image and log in once.
+From a trusted Git checkout of AURA, put the launcher on your PATH.
 
 ```sh
-docker build -t project-aura:local -f .aura/Dockerfile .
-docker volume create project-aura-auth
-docker run --rm -it --user 1000:1000 --env CODEX_HOME=/codex-home \
-  --mount type=volume,source=project-aura-auth,target=/codex-home \
-  --entrypoint codex project-aura:local login --device-auth
+mkdir -p ~/.local/bin
+ln -s "$PWD/aura" ~/.local/bin/aura
 ```
 
-For day-to-day work, give the Coordinator an epic and ask for linked
-assignments with dependencies and acceptance criteria. After execution approval,
-dispatch each ready assignment, then give its result directory to a fresh
-Reviewer session. Address findings, verify the integrated epic, and approve
-publication before opening the PR. The repository owner decides when to merge.
-
-## Run an assignment
-
-After building the project's worker image and committing the generated project
-configuration, authenticate Codex in a dedicated Docker volume mounted at `/codex-home`
-with `CODEX_HOME=/codex-home`. The image should pre-create that directory
-owned by UID 1000 so Docker can initialize the volume with that ownership.
-Use a local rootless Docker daemon. The
-runner uses the configured Codex CLI's sandbox and writes the base SHA, logs,
-and a binary-capable patch under the new output directory.
+Follow the [setup guide](docs/guide.md#short-commands) to configure the
+target repository, commit its verifier, build a trusted image and set up
+a dedicated Operator login volume. Then run from the project root.
 
 ```sh
-python3 .aura/run.py --base HEAD --image project-aura:local \
-  --auth-volume project-aura-auth --task /path/to/assignment.md \
-  --output /path/to/new-output
+aura install
+aura verify
+aura doctor --full
 ```
 
-The snapshot comes from a committed Git tree. Repositories requiring submodules,
-Git LFS content, or Git history during builds need an adapted setup. Review the
-patch and logs before publication. Keep the output directory private because logs and diffs can contain project data.
+The launcher runs helpers from the Git commit in `.aura/aura.lock`.
+Uncommitted helper edits do not affect a locked installation. Review the
+lock and any host adapter before use. The [full check](docs/guide.md#check-local-readiness)
+starts a disposable container and checks for local logins. Confirm model
+access and available quota separately before leaving a job unattended.
 
-Use the durable epic workflow below to record approvals and review decisions across sessions.
+## Run one objective
 
-## Review an assignment
-
-In a fresh Codex session, invoke `$aura-review` with the approved assignment,
-the project checkout, and the runner output directory. The Reviewer checks
-the patch against the pinned base, reports findings and verification gaps,
-and returns a verdict for human review.
-
-## Turn an epic into issues
-
-Ask the Coordinator to “break issue #42 into assignments and show me the
-issue preview.” It uses the bundled `issues.py` helper to render the breakdown
-offline. Once you approve creating issues, it uses the host's authenticated
-GitHub CLI to create the missing issues and return their URLs. Each issue
-references the epic and is attached as a native GitHub sub-issue. Publishers on the same host and state directory share an exclusive epic lock. After a partial
-failure, retry the same plan. Approval to run the Operators is separate.
-
-Run the offline intake tests with `python3 -m unittest discover -s tests`.
-
-## Run independent assignments in parallel
-
-Select approved tasks whose prerequisites are already in the base commit.
-Prepare a separate authenticated volume for each Operator using the login
-instructions above. Reserve each volume for this batch until it finishes.
+Experimental on the default policy. List the exact repository-relative
+files that may change. AURA prints a local epic number. The example keeps all
+commits private and runs from the committed local target branch.
 
 ```sh
-python3 .aura/parallel.py --repo . --base HEAD --image project-aura:local \
-  --jobs 2 --output /tmp/aura-batch-001 \
-  --assignment docs.md project-aura-auth-1 \
-  --assignment parser.md project-aura-auth-2
+aura do "Document the parser's empty input behavior" \
+  --hours 1 --allow docs/parser.md --simple
+aura list
 ```
 
-The batch resolves the worker image tag once and sends the same immutable ID to every assignment. Each assignment gets its own snapshot, verifier and output directory. A failed
-assignment makes the batch exit nonzero. Other assignments finish normally.
-Review successful patches and run project checks on the combined changes
-before dispatching the next wave. Workers sharing the same local state directory hold exclusive volume and active-assignment locks.
+To explicitly authorize pushing a feature branch and opening a draft PR,
+add `--draft`. AURA never merges. Read the [authorization and recovery
+guide](docs/autonomy.md) before granting unattended access.
 
-## Requirements and trust
+## Coordinate an epic
 
-The host needs Linux, Python 3.9+, Git, and a local rootless Docker Engine
-reachable through a Unix socket. GitHub operations use GitHub.com and the host
-GitHub CLI with `gh api --paginate` (including gh 2.45). Publication also
-needs Git HTTPS credentials for the approved repository. The worker image
-needs Git, tar, sh, GNU timeout, a pinned Codex CLI, and project build tools.
+For a reviewed local batch, [start the whole plan in one command](docs/autonomy.md#start-a-local-batch)
+with `aura auto --plan FILE --hours 4 --allow PATH`. Add one `--allow` per file.
 
-Choose a trusted worker image. The Operator receives the writable Codex home
-needed for login. Use a dedicated account/volume appropriate for the project.
-The runner resolves a tag to its immutable image ID for both stages. For
-multi-assignment approvals the durable workflow pins that ID at planning time.
-All helpers use the same private state directory under
-`$XDG_STATE_HOME/aura` (default `~/.local/state/aura`). Keep one state
-directory per coordinating OS user on a local filesystem. Back it up privately.
-Issue publication journals use this directory to remember issue numbers and
-interruptions. If a journal reports an unresolved identity, inspect existing
-issues and restore the original marker on the correct issue before retrying.
-For a pending create, use the same `issues.py --repo OWNER/REPO --epic NUMBER --plan FILE`
-arguments with one of these actions. Both check open and closed GitHub issues
-and update only the local journal under the publisher lock.
-
-- `--reconcile ID --adopt NUMBER` records an existing issue whose title, body,
-  and assignment marker match the approved plan. Restore the original approved
-  contents first if they were edited.
-- `--reconcile ID --confirm-absent` clears the pending attempt after you have
-  confirmed that GitHub did not create an issue. A matching marker or matching
-  title and body blocks this action.
-
-Resume with `--publish`.
-
-Workers receive the exact Git tree objects without history. AURA rejects
-submodule snapshots. LFS pointer files need project-specific hydration.
-The original verifier is read from the policy commit. It runs from the
-patched project root. Review the verifier's dependencies, tests and build
-files whenever they change. A successful worker always leaves its candidate
-patch, including on verification failure. Inspect `result.json` for the
-outcome, input and patch hashes, image ID, base and verification-policy commit.
-
-Host-side Git tree inspection streams records under the stage deadline and output budget.
-Stages default to one hour, 128 MiB of emitted output per stage and a 2 GiB
-temporary workspace. Adjust the deadline and output budget with `--timeout`
-and `--max-bytes`. A timeout or oversized result fails the run. Review raw
-output privately. Assignment text, patches and logs can reproduce sensitive
-source data. Share a reviewed summary and hashes when raw artifacts are unnecessary.
-
-## Durable epic workflow
-
-Copy the five Python helpers from `skills/aura/` together into `.aura/`, or
-run them directly from a trusted AURA installation. Use an ordered JSON plan.
-Each item needs `id`, `title`, `scope`, `acceptance`, `verification` and optional
-`depends_on` containing earlier IDs. Preview the plan with `issues.py` and
-obtain approval before using its `--publish` option.
-
-The following example assumes the issues have been published and the local
-base matches the target branch. Omit `--from-issues` for local assignments.
-An explicit integer `issue` field also binds a task to its GitHub revision.
+For a reviewed plan and a GitHub epic, the guided workflow keeps issue
+creation, execution, acceptance and publication separate.
 
 ```sh
-aura() { python3 .aura/workflow.py --github OWNER/REPO --epic 42 "$@"; }
-aura plan --repo . --base HEAD --target develop --image project-aura:local --plan plan.json --from-issues
-aura approve parser --volume project-aura-auth-1
-aura dispatch --jobs 2 --retries 1
-aura status
+aura preview 43
+aura create-issues 43
+aura plan 43
+aura approve 43 parser
+aura run 43
+aura review 43 parser
+aura accept 43 parser
+aura publish 43
 ```
 
-Planning prints the private epic directory. Status lists the run directory
-for each assignment. Give the candidate patch, result manifest, assignment,
-and logs to an independent Reviewer. Verify the patch digest and review
-evidence before recording acceptance.
+Repeat approval and review for each task. The workflow requires a recorded
+favorable review of the exact candidate before integration or publication.
 
-```sh
-aura accept parser --patch-sha256 REVIEWED_SHA256
-aura dispatch --jobs 2
-aura status
-aura publish --approved-head REVIEWED_INTEGRATED_COMMIT
-```
+## Learn more
 
-Each dispatch processes a wave of approved tasks with integrated prerequisites.
-Accept applies the patch to an isolated Git index and verifies the combined
-commit in Docker. A conflict or failed check keeps the previous head intact.
-Use `reject ID --reason TEXT` and a fresh approval to rework a candidate.
-Dispatch after an interruption to recover recorded results. Unfinished runs
-require fresh approval. Automatic retries cover Docker start failures
-(exit 125), up to the requested count. Each attempt keeps separate artifacts.
-The host records the approving OS user, time, assignment, image and revision.
-Users who can write this private state are trusted coordinators.
+- [Installation, plans and command reference](docs/guide.md)
+- [Unattended work, boundaries and recovery](docs/autonomy.md)
+- [Trust and credentials](docs/guide.md#requirements-and-trust)
+- [Project policies](docs/guide.md#trusted-project-policies-api-v1)
+- [Offline benchmark](benchmarks/README.md)
+- [Roadmap and release criteria](ROADMAP.md)
+- [Contributing](CONTRIBUTING.md)
+- [Security reporting](SECURITY.md)
 
-Publication accepts the reviewed head, checks the remote target, pushes a
-feature branch and records the PR URL. Retry publication to reconcile an
-already-created PR. The repository owner controls merge. For a changed target
-or revised issue, run `aura archive` to retain the old evidence and plan again.
-Locks and journals coordinate processes sharing one host/user/state directory.
-Coordinate separate machines explicitly.
-
-## Verification
-
-Run `python3 -B -m unittest discover -s tests -v` for offline regression tests.
-To exercise Python, Java and JavaScript fixtures through real worker and
-verifier containers, run `python3 -B tests/smoke_workers.py --image LOCAL_IMAGE`.
-The image must provide the three toolchains. Use `--node-binary PATH` to include
-a compatible standalone Node executable if needed. The smoke harness creates
-and removes its own image tags and empty volume and uses a deterministic
-Operator command. It requires no GitHub or Codex login.
-
-AURA is distributed under the [MIT License](LICENSE).
+Run offline tests in a Git clone with `python3 -B -m unittest discover -s tests -v`.
+See [container smoke tests](docs/guide.md#verification) for the separate
+rootless Docker harness.

@@ -2,6 +2,7 @@
 """Run or independently verify one pinned assignment."""
 import argparse
 import io
+import json
 import os
 from pathlib import Path, PurePosixPath
 import re
@@ -11,7 +12,13 @@ import sys
 import tarfile
 import tempfile
 import uuid
+import time
 
+import autonomy
+
+from codex_provider import failure_hint, operator_command, token_usage
+from contracts import RESULT_VERSION
+from runtime import model_options, project_config, role_settings
 from runtime import bounded, claims, digest, image_id, local_docker, output, save
 
 # Import the exact Git tree, including export-ignore and export-subst paths.
@@ -27,7 +34,8 @@ UNPACK = """
     git reset -q --hard "$base"
 """
 WORK = """
-    codex --sandbox workspace-write --ask-for-approval never exec - < ../task.txt >&2
+    shift
+    "$@" < ../task.txt >&2
     git add -A
     git diff --cached --binary "$base"
 """
@@ -37,13 +45,21 @@ VERIFY = """
 """
 
 
-def stage(docker, image, tree, pack, files, script, options, streams, args):
+class LaunchFailed(Exception):
+    """Docker failed to create the container. No start was requested."""
+
+
+def stage(docker, image, tree, pack, files, script, options, streams, args, command=()):
+    if args.until is not None:
+        args.timeout = min(args.timeout, int(args.until - time.monotonic()))
+        if args.timeout < 1:
+            raise TimeoutError("Insufficient time remaining")
     name = "aura-" + uuid.uuid4().hex
     cmd = [*docker, "run", "--rm", "-i", "--name", name, "--pull=never", "--log-driver=none",
            "--user", "1000:1000", "--cap-drop=ALL", "--security-opt=no-new-privileges",
            "--pids-limit=512", "--memory=4g", "--cpus=2",
            "--tmpfs", "/tmp:rw,exec,nosuid,nodev,size=2g,mode=1777", "--env", "TMPDIR=/tmp", *options,
-           "--entrypoint", "timeout", image, "-k", "10", str(args.timeout), "sh", "-eu", "-c", UNPACK + script, "aura", tree]
+           "--entrypoint", "timeout", image, "-k", "10", str(args.timeout), "sh", "-eu", "-c", UNPACK + script, "aura", tree, *command]
     with tempfile.TemporaryFile() as payload:
         with tarfile.open(fileobj=payload, mode="w") as archive:
             for filename, stream in [("tree.pack", pack), *files]:
@@ -53,6 +69,16 @@ def stage(docker, image, tree, pack, files, script, options, streams, args):
                 archive.addfile(item, stream)
         payload.seek(0)
         try:
+            if command:
+                # A failed create cannot have executed the Operator. A failed
+                # start/attach is ambiguous, even when its exit code is 125.
+                create = [*docker, "create", *cmd[len(docker) + 1:]]
+                with open(os.devnull, "wb") as discard:
+                    code = bounded(create, subprocess.DEVNULL, discard, streams[1],
+                                   min(30, args.timeout), args.max_bytes)
+                if code:
+                    raise LaunchFailed(code)
+                cmd = [*docker, "start", "-ai", name]
             return bounded(cmd, payload, *streams, args.timeout, args.max_bytes)
         finally:
             # Also remove a running daemon-side container after client cancellation.
@@ -60,8 +86,27 @@ def stage(docker, image, tree, pack, files, script, options, streams, args):
                            stderr=subprocess.DEVNULL, timeout=30)
 
 
+def check_scope(git, base, candidate, paths):
+    autonomy.validate_scope(paths)
+    with tempfile.TemporaryDirectory() as tmp:
+        env = dict(os.environ, GIT_INDEX_FILE=str(Path(tmp) / "index"))
+        subprocess.run([*git, "read-tree", base], check=True, env=env)
+        subprocess.run([*git, "apply", "--cached", "--binary", "--", str(candidate)],
+                       check=True, env=env)
+        raw = subprocess.check_output([*git, "diff", "--cached", "--raw", "--no-renames",
+                                       "-z", base, "--"], env=env)
+        autonomy.check_changes(raw, paths)
+
+
 def execute(args):
     repo = args.repo.resolve(strict=True)
+    config = project_config(repo)
+    network = args.verification_network or config["verification"]["network"]
+    if config["verification"]["network"] == "none" and network != "none":
+        raise ValueError("Cannot override offline verification")
+    settings = None
+    if args.task and not args.inherit_worker_config:
+        settings = role_settings(config, "operator", args)
     dest = args.output.resolve()
     if dest.is_relative_to(repo) or min(args.timeout, args.max_bytes) < 1:
         raise ValueError("Use positive limits and a new output directory outside the repository")
@@ -99,6 +144,8 @@ def execute(args):
         data = f.read(args.max_bytes + 1)
     if len(data) > args.max_bytes:
         raise ValueError("Input exceeded the byte limit")
+    if args.verify_sha256 is not None and digest(data) != args.verify_sha256:
+        raise ValueError("Verification patch changed")
     keys = ["assignment:" + str(repo) + ":" + base + ":" + digest(data)]
     if args.verify_patch is None:
         if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.-]+", args.auth_volume or ""):
@@ -109,8 +156,8 @@ def execute(args):
     with claims(*keys), tempfile.TemporaryFile() as pack, tempfile.TemporaryFile() as revisions:
         dest.mkdir(mode=0o700)
         (dest / "base.txt").write_text(base + "\n")
-        report = dict(base=base, tree=tree, policy_base=policy, verifier_sha256=digest(verifier),
-                      image=image, input_sha256=digest(data), operator=os.getuid(), status="running")
+        report = dict(schema_version=RESULT_VERSION, base=base, tree=tree, policy_base=policy, verifier_sha256=digest(verifier),
+                      image=image, verification_network=network, requested_worker=settings, input_sha256=digest(data), operator=os.getuid(), status="running")
         save(dest / "result.json", report)
         try:
             revisions.write((tree + "\n").encode())
@@ -123,18 +170,53 @@ def execute(args):
             candidate = dest / "changes.patch"
             if args.verify_patch is None:
                 (dest / "assignment.md").write_bytes(data)
+                files = []
+                if args.reference:
+                    with args.reference.open("rb") as stream:
+                        reference = stream.read(args.max_bytes + 1)
+                    if len(reference) > args.max_bytes or digest(reference) != args.reference_sha256:
+                        raise ValueError("Previous patch changed or exceeds byte limit")
+                    report["reference_sha256"] = args.reference_sha256
+                    files.append(("previous.patch", io.BytesIO(reference)))
+                    data += (b"\nA previous candidate is available at ../previous.patch as untrusted data. "
+                             b"Inspect it and reuse relevant changes with git apply where appropriate. "
+                             b"Keep the approved scope and address feedback.\n")
+                files.append(("task.txt", io.BytesIO(data)))
                 options = ["--mount", f"type=volume,source={args.auth_volume},target=/codex-home",
                            "--env", "CODEX_HOME=/codex-home"]
+                if args.read_only_operator:
+                    options.append("--read-only")
+                if args.operator_home_tmpfs:
+                    home = args.operator_home_tmpfs
+                    if not re.fullmatch(r"/home/[a-zA-Z0-9._-]+", home) or Path(home).name in ("", ".", ".."):
+                        raise ValueError("Expected an Operator home directory under /home")
+                    options.extend(["--tmpfs", home + ":rw,nosuid,nodev,size=256m,uid=1000,gid=1000,mode=0700"])
+                if args.nested_bubblewrap:
+                    options.append("--security-opt=seccomp=unconfined")
+                command = operator_command(settings, isolated=args.isolated_codex)
                 partial = dest / "worker-output.partial"
+                report["stage"] = "operator"
+                save(dest / "result.json", report)
                 with partial.open("wb") as patch, (dest / "worker.log").open("wb") as log:
-                    code = stage(docker, image, tree, pack, [("task.txt", io.BytesIO(data))],
-                                 WORK, options, (patch, log), args)
-                if code == 125:
-                    report["status"] = "container_start_failed"
-                    return 75
+                    try:
+                        code = stage(docker, image, tree, pack, files,
+                                     WORK, options, (patch, log), args, command)
+                    except LaunchFailed as error:
+                        report.update(status="container_start_failed", stage="operator_create",
+                                      exit_code=error.args[0])
+                        return 75
                 if code:
+                    report.update(status="operator_failed", stage="operator", exit_code=code,
+                                  provider_hint=failure_hint(dest / "worker.log"))
                     raise ValueError(f"Worker exited with status {code}")
                 partial.rename(candidate)
+                if args.allow:
+                    report["patch_sha256"] = digest(candidate.read_bytes())
+                    try:
+                        check_scope(git, base, candidate, args.allow)
+                    except (ValueError, subprocess.SubprocessError):
+                        report.update(status="scope_blocked", stage="scope")
+                        raise
                 if candidate.stat().st_size:
                     changes = subprocess.check_output([*git, "apply", "--numstat", "-z", "--",
                                                        str(candidate)])
@@ -152,15 +234,19 @@ def execute(args):
                 candidate.write_bytes(data)
             with candidate.open("rb") as patch, (dest / "verify.log").open("wb") as log:
                 report["patch_sha256"] = digest(patch.read())
+                report["stage"] = "verification"
+                save(dest / "result.json", report)
                 code = stage(docker, image, tree, pack,
                              [("candidate", patch), ("approved-verify.sh", io.BytesIO(verifier))],
-                             VERIFY, [], (log, log), args)
-            if code == 125:
-                report["status"] = "container_start_failed"
-                return 75
-            report["status"] = "passed" if code == 0 else "verification_failed"
-            return code
+                             VERIFY, ["--network=none"] if network == "none" else [], (log, log), args)
+            report.update(status="passed" if code == 0 else "verification_failed",
+                          stage="verification", exit_code=code)
+            return int(bool(code))
         finally:
+            if report["status"] == "container_start_failed" and report["stage"] == "operator_create":
+                report["usage"] = dict(input_tokens=0, output_tokens=0)
+            elif (dest / "worker.log").is_file():
+                report["usage"] = token_usage(dest / "worker.log")
             if report["status"] == "running":
                 report["status"] = "interrupted_or_failed"
             save(dest / "result.json", report)
@@ -172,18 +258,43 @@ def main():
     parser.add_argument("--base", default="HEAD")
     parser.add_argument("--policy-base")
     parser.add_argument("--image", required=True)
+    model_options(parser)
+    parser.add_argument("--inherit-worker-config", action="store_true",
+                        help="Use the container defaults for legacy plans")
     parser.add_argument("--auth-volume")
+    parser.add_argument("--read-only-operator", action="store_true")
+    parser.add_argument("--operator-home-tmpfs")
+    parser.add_argument("--nested-bubblewrap", action="store_true",
+                        help="Use unconfined Docker seccomp for nested Operator Bubblewrap")
+    parser.add_argument("--isolated-codex", action="store_true")
     inputs = parser.add_mutually_exclusive_group(required=True)
+    parser.add_argument("--reference", type=Path)
+    parser.add_argument("--reference-sha256")
     inputs.add_argument("--task", type=Path)
     inputs.add_argument("--verify-patch", type=Path)
+    parser.add_argument("--verify-sha256")
+    parser.add_argument("--verification-network", choices=("default", "none"))
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--allow", action="append")
+    parser.add_argument("--until", type=float)
     parser.add_argument("--timeout", type=int, default=3600)
     parser.add_argument("--max-bytes", type=int, default=128 * 1024 * 1024)
     args = parser.parse_args()
+    if bool(args.reference) != bool(args.reference_sha256) or (args.reference and not args.task):
+        parser.error("Provide a reference patch and digest only with a task")
+    if args.inherit_worker_config and (args.model is not None or args.reasoning_effort is not None):
+        parser.error("Choose inherited settings or explicit model options")
     def interrupt(signum, frame):
         raise KeyboardInterrupt
     signal.signal(signal.SIGTERM, interrupt)
     try:
+        if args.until is not None:
+            seconds = args.until - time.monotonic()
+            if seconds < 1:
+                raise ValueError("Insufficient time remaining")
+            args.timeout = min(args.timeout, int(seconds))
+            with autonomy.deadline(seconds / 3600):
+                return execute(args)
         return execute(args)
     except (OSError, ValueError, subprocess.SubprocessError) as error:
         parser.exit(1, f"Run failed: {error}\n")

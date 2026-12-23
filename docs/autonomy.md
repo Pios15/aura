@@ -1,0 +1,257 @@
+# Unattended execution
+
+Experimental. Use a trusted project and a working Operator login volume.
+The default policy supports new local objectives and batches. Project
+adapters remain guided unless they [opt into existing-epic execution](guide.md#adapter-autonomy-api-1).
+Do not bypass a project's adapter to enable unattended mode. Before
+starting, run [the full local readiness check](guide.md#check-local-readiness)
+for the Operator slots you intend to use.
+
+## One objective
+
+```sh
+aura do "Handle empty parser input and add a regression test" \
+  --epic 42 --hours 4 --allow src/parser.py --allow tests/test_parser.py \
+  --correct-once --draft
+```
+
+This invocation authorizes one new assignment from the configured local
+target branch, private integration and the specified optional actions.
+Omit `--epic` to allocate a local ID automatically. `aura list` shows
+the project's unarchived epics, including automatically allocated IDs.
+Neither command creates a GitHub issue. AURA refuses to overwrite a plan.
+
+Use `--simple` for the project's economical profile and `--slot 2` to use
+the second login. `--tokens N` can tighten the Operator threshold for
+a new objective. It cannot stop a turn already in progress. Supply an
+optional single-line `--title` for the public commit and PR. Otherwise
+the public title describes the local ID without repeating your prompt.
+
+## Start a local batch
+
+Use one command when you have reviewed a multi-task plan and want to
+authorize its execution without GitHub issue setup. Keep the plan outside
+the target checkout if its contents are private. Here is a small example
+for a project with an existing parser and verifier.
+
+```json
+[
+  {
+    "id": "parser", "title": "Handle empty parser input",
+    "scope": "Return an empty list for empty input and add a regression test.",
+    "acceptance": "Nonempty input still produces the same tokens.",
+    "verification": "Run the parser suite.",
+    "allowed_files": ["src/parser.py", "tests/test_parser.py"]
+  },
+  {
+    "id": "docs", "title": "Document empty parser input",
+    "scope": "Explain the empty input behavior with a runnable example.",
+    "acceptance": "The example matches the tested parser.",
+    "verification": "Run the documentation checks.",
+    "allowed_files": ["docs/parser.md"], "depends_on": ["parser"]
+  }
+]
+```
+
+```sh
+aura auto --plan ../parser-plan.json --hours 4 \
+  --allow src/parser.py --allow tests/test_parser.py --allow docs/parser.md \
+  --title "Handle and document empty parser input"
+```
+
+The command creates a new local epic and prints its ID. Omit `--plan`
+when resuming that ID. Task titles become public commit subjects if you
+publish. `--title` sets the PR title. Each `allowed_files` list must be
+nonempty and fit inside the explicit CLI file list. The plan cannot
+authorize publication, select credentials or change models. Use `--simple`
+or `--tokens N` to configure the whole new plan.
+
+For independent tasks, `--jobs N` assigns slots 1 through N in plan order,
+cycling back to 1. Check those slots first. A task waits for all its
+dependencies regardless of available slots. Use `--shared-review` for
+same-base parallel work. Prefer a single objective if the change and its
+tests can be reviewed comfortably together.
+
+## An existing plan
+
+```sh
+aura auto 43 --hours 4 --allow src/parser.py --allow tests/test_parser.py
+```
+
+Approve the tasks first with the guided workflow. The new grant covers the
+whole epic, including previously integrated changes if publishing. Each
+invocation has its own duration (positive, at most 24 hours), exact allowed
+files and optional actions. It runs in the foreground until work is done,
+blocked or expired. Keep the host awake and the process running. Use
+`aura status 43` in another terminal for stages, attempts, verdicts and
+blockers. Use Ctrl-C to interrupt. Inspect state and remote effects before
+authorizing a new invocation.
+
+For separate file boundaries on a two-task plan, approve each task once.
+
+```sh
+aura approve 43 parser --slot 1 --allow src/parser.py
+aura approve 43 tests --slot 2 --allow tests/test_parser.py
+aura auto 43 --hours 4 --jobs 2 --shared-review
+```
+
+Repeat `--allow` for additional files. Each assignment's list is bound to
+its approval and applies to guided runs and corrections too. The list
+limits the patch, not read access to the snapshot. When every assignment
+has a scoped approval, `auto` can derive the session list from their union.
+An explicit session list must cover all approved lists and cannot expand
+a scoped assignment. Unscoped assignments share the explicit session list.
+A pending launch from `do` needs a fresh session after interruption.
+A pending automatic correction also requires `--correct-once` and counts
+against the new session's correction limit.
+
+- AURA defaults to one assignment at a time. For an approved parallel plan
+  add `--jobs 2` to `auto`. This cannot exceed the plan's pinned concurrency.
+  Only ready assignments with distinct login volumes can run together.
+  Reservation checks cover the whole selected wave. A blocked task prevents
+  its dependents and final publication. Other independent tasks can continue.
+  Unapproved tasks are never launched.
+- Add `--shared-review` with two or more jobs to review same-base candidates
+  in one independent session. Each verdict and patch hash is checked separately.
+  Corrections get a new review. Integration remains serial in plan order,
+  with a combined check for each candidate before releasing dependencies.
+  A conflict or failed combined check leaves the previous verified head intact.
+  Approved work can run on a newly verified integrated head.
+- `--correct-once` authorizes one additional Operator per task per invocation
+  only for a verified candidate with a changes-requested review on the
+  current base. It reuses the patch and findings, rechecks budgets and
+  requires fresh verification and independent review. Without this option,
+  AURA parks that work. Failed verification never triggers another Operator.
+- `--draft` authorizes a push to the generated feature branch and a draft
+  GitHub PR after all assignments pass. It requires the remote target still
+  to match the plan. GitHub workflows may be triggered by these writes.
+  Omitting this flag keeps integration local. A later `auto` invocation can
+  authorize draft publication. A historical URL is a receipt only.
+  Local objectives default to generic titles so the raw objective
+  stays out of these fields. Always check that permitted files are safe
+  to share. For uncertain writes, see [reconciliation](guide.md#durable-epic-workflow).
+- Stage timeouts and Operator budgets still apply. The session duration
+  limits local orchestration. Cleanup can take longer. A remote action
+  already sent can finish after cancellation. Status reports durable Reviewer usage separately.
+  Operator thresholds exclude Reviewer sessions. No automatic account or model fallback.
+
+## Limit provider calls by reported usage
+
+Use `--session-tokens N` on `do` or `auto` to stop starting new provider
+calls once this invocation reports N tokens across Operators and Reviewers.
+A shared review counts once. Cached input is included once. The existing
+`--tokens` option still tightens the project’s Operator threshold for
+a new epic, which persists across invocations. Both limits can apply.
+
+```sh
+aura auto 43 --hours 2 --allow src/parser.py --session-tokens 80000
+```
+
+The example checks reported usage before each Operator wave, Reviewer
+session and correction. A wave or a single call can exceed the threshold.
+Missing usage blocks further calls when the threshold is set. Verification
+and integration of already approved candidates can still finish. If review
+is pending, resume with a fresh authorization and a new session threshold
+to reuse the candidate. AURA cannot measure remaining subscription time
+or enforce a provider billing cap.
+
+## Observe and stop a session
+
+From a second terminal in the project use these commands.
+
+```sh
+aura status 43 --json
+aura watch 43 --interval 2
+aura cancel 43
+aura recover 43
+```
+
+Status shows the latest session, time remaining while active, dependencies,
+attempts, stage, review verdict and suggested next action. The JSON summary
+uses schema 1. It excludes prompts, raw errors, patches, findings, account
+identifiers and log paths. It still includes repository and task names,
+commit IDs and the PR URL. Treat it as project data. The lower-level
+`workflow.py status` command still prints private state.
+
+For new sessions, `session.usage` shows Operator attempts, Reviewer
+sessions, combined tokens and unmetered calls belonging to that invocation.
+`session.token_stop` records a skipped call because usage was missing or
+the threshold was reached.
+
+Each task's `operator_usage` counts all attempts. `repeat_usage` is the
+subset after the first attempt, including corrections. Both include
+cached input in reported tokens and count unmetered attempts separately.
+A shared Reviewer session counts once at epic level. These figures cannot
+establish the fraction of a provider allowance consumed.
+
+A failed provider call may add an `operator_hint` or `reviewer_hint`.
+AURA recognizes selected login, model access, quota and rate limit messages
+in the final 64 KiB of diagnostics. Hints can be wrong or missing. Check
+the relevant slot or host login with `aura doctor --full` and confirm
+model and allowance with the provider. A failed review retains its
+verified patch. Resume with a new grant to retry the review without
+repeating the Operator.
+
+Watch follows an autonomous session until its local lease ends. Add
+`--json` for one JSON object per changed snapshot. Stopping the observer
+does not interrupt work. The displayed countdown uses the host clock.
+The execution deadline uses monotonic time.
+
+Cancel requests termination of the current authorization only. It never
+signals a PID from state. Allow time for child and container cleanup.
+A remote request already sent can still complete. Inspect the remote
+before retrying a publication with an uncertain result.
+
+Recover takes the exclusive epic lock. It checks stranded runs against
+their original approval and actual candidate bytes, retaining valid
+completed candidates for review. Incomplete evidence requires reapproval.
+It never dispatches, accepts or publishes. Repeat `auto` with a fresh
+duration and scope to continue eligible work after recovery.
+
+After diagnosing a transient verifier failure, use
+[`aura reverify EPIC TASK`](guide.md#durable-epic-workflow) for one explicit
+check of the same candidate. A successful recheck still needs review and
+combined verification. An autonomous session never starts this retry.
+
+Once all assignments are integrated, run
+[`aura evidence EPIC`](guide.md#check-a-completed-epic-locally) to validate
+the local history and emit a receipt without publishing.
+
+## Trust boundaries
+
+Only list ordinary non-executable files. AURA checks actual Git paths and
+modes before verifying newly generated autonomous patches and again on
+integration and draft publication. It rejects deletions, symlinks, executable
+changes, hidden paths and common control files. These checks constrain
+candidate changes. They do not limit reads or temporary writes inside the
+Operator's isolated workspace. A permitted source file can still affect
+build behavior. Verifiers use Docker's default networking unless the project
+opts into [offline verification](guide.md#offline-verification) before planning.
+
+A separate host Codex session runs read-only with no interactive approvals.
+It inspects private evidence and is instructed to block architectural,
+security, permission, dependency and licensing decisions. Model judgment
+can miss semantic risks. Exclude sensitive work and use project-specific
+policy for stronger controls. Trust the host, state owner, image and provider.
+No automatic merges, deployments or permission grants are implemented.
+
+## Review and recovery
+
+Guided and unattended integration require an approved structured verdict
+for the exact run, base, assignment, issue revision, result and patch.
+A successful Reviewer exit alone is insufficient. The host Codex CLI must
+support ephemeral exec with JSON schema and last-message output.
+Interactive reviewer sessions remain available for investigation.
+
+For an older unpublished workflow, run `aura review EPIC TASK` for each
+candidate lacking evidence, including already integrated tasks. Missing
+original evidence requires archival and replanning. Older approval hashes
+are preserved. Do not downgrade a live workflow to helpers that predate
+the review gate.
+
+After interruption, inspect `aura status EPIC`. A new dispatch recovers
+completed results. Failed or interrupted work requires explicit reapproval.
+Inspect changes-requested findings before retrying. If a target or issue
+moved, archive and replan. If publication was interrupted, check the branch
+and PR before rerunning with the same authorized head. A response mismatch
+can mean a write already happened.

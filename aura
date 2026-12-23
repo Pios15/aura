@@ -1,0 +1,182 @@
+#!/usr/bin/env python3
+"""AURA project launcher. Run from a trusted project root."""
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tempfile
+
+SOURCE = Path(__file__).resolve().parent
+PROJECT = Path.cwd()
+LOCK = PROJECT / ".aura/aura.lock"
+REPOSITORY = "https://github.com/Pios15/aura"
+API = 1
+HELP = """AURA · run from the project root
+
+  aura install               Prepare the locked project on this host
+  aura verify                Check the locked version and helper integrity
+  aura doctor [--full] [--slot 1]  Check tools, Docker and optional login readiness
+  aura update [VERSION]      Lock the latest main or a version tag
+  aura update --local SHA    Lock a reviewed local AURA commit without fetching
+  aura rollback              Restore the previous lock
+
+  aura do 'OBJECTIVE' --hours 4 --allow FILE [--simple] [--draft]
+  aura auto --plan FILE --hours 4 --allow FILE [--jobs 2 --shared-review]
+                             Start a reviewed local plan without issues
+  aura auto 42 --hours 4 [--allow FILE] [--jobs 2 --shared-review]
+                             [--session-tokens N] [--correct-once] [--draft]
+                             Run approved work under a compatible policy
+
+  aura preview 42            Preview assignments from plan.json
+  aura create-issues 42      Create the reviewed GitHub issues
+  aura plan 42               Plan assignments (optional --tokens 500000)
+  aura approve 42 TASK       Approve execution [--allow FILE] [--simple] [--slot 2] [--reuse]
+  aura run 42                Run approved assignments
+  aura list [--json]         List current epics for this project
+  aura status 42 [--json]    Show assignment progress
+  aura evidence 42           Check integrated history and print a JSON receipt
+  aura watch 42 [--json]     Follow an active autonomous session
+  aura cancel 42             Request cancellation of the current grant
+  aura recover 42            Reconcile interrupted tasks without launching workers
+  aura reverify 42 TASK      Recheck a failed patch once without an Operator
+  aura review 42 TASK...     Review related candidates together
+  aura accept 42 TASK        Inspect and confirm the candidate
+  aura publish 42            Inspect and confirm the PR
+  aura reconcile-pr 42 --confirm-absent  Resolve uncertain creation after inspection
+  aura reject 42 TASK REASON
+  aura archive 42
+  aura coordinator 'PROMPT'
+"""
+
+
+def git(*args):
+    return subprocess.check_output(["git", "--no-replace-objects", "-C", str(SOURCE), *args],
+                                   timeout=60)
+
+
+def digest(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def store(path, data):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile(mode="w", dir=path.parent, delete=False) as out:
+        json.dump(data, out, indent=2)
+        out.write("\n")
+    os.replace(out.name, path)
+
+
+def resolve(ref):
+    commit = git("rev-parse", "--verify", "--end-of-options", ref + "^{commit}").decode().strip()
+    metadata = json.loads(git("cat-file", "blob", commit + ":plugin.json"))
+    if metadata["name"] != "aura" or metadata.get("policy_api") != API:
+        raise ValueError("Incompatible AURA policy API. Check the installed launcher version.")
+    files = {}
+    for name in git("ls-tree", "--name-only", commit + ":skills/aura").decode().splitlines():
+        if re.fullmatch(r"[a-z][a-z0-9_]*\.py", name):
+            files[name] = git("cat-file", "blob", commit + ":skills/aura/" + name)
+    if "commands.py" not in files:
+        raise ValueError("This version predates the project CLI.")
+    lock = dict(repository=REPOSITORY, version=metadata["version"], commit=commit,
+                policy_api=API, files={name: digest(data) for name, data in files.items()})
+    return lock, files
+
+
+def verified(lock):
+    if not re.fullmatch("[0-9a-f]{40}", lock["commit"]):
+        raise ValueError("Invalid lock revision")
+    actual, files = resolve(lock["commit"])
+    if actual != lock:
+        raise ValueError("AURA lock integrity check failed. Restore the reviewed lockfile.")
+    return files
+
+
+def main(args):
+    if not args or args[0] in ("help", "-h", "--help"):
+        print(HELP)
+        return
+    action = args[0]
+    if action in ("install", "verify", "rollback") and len(args) != 1:
+        raise ValueError(f"Usage: aura {action}")
+    if not (PROJECT / ".aura/verify.sh").is_file():
+        raise ValueError("Run from a project root containing .aura/verify.sh")
+    state = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local/state")
+    local = state / "aura-projects" / digest(os.fsencode(PROJECT))
+    previous = local / "previous.json"
+    if action == "update":
+        if args[1:2] == ["--local"]:
+            if len(args) != 3 or not re.fullmatch("[0-9a-f]{40}", args[2]):
+                raise ValueError("Provide the full 40-character commit ID from the trusted AURA checkout")
+            new, _ = resolve(args[2])
+            if new["commit"] != args[2]:
+                raise ValueError("Expected the commit itself, not a tag object")
+        else:
+            version = args[1].removeprefix("v") if len(args) == 2 else None
+            if len(args) > 2 or (version is not None and not re.fullmatch(r"\d+\.\d+\.\d+", version)):
+                raise ValueError("Usage: aura update [VERSION | --local SHA]")
+            ref = "refs/tags/v" + version if version else "refs/heads/main"
+            git("fetch", "--no-tags", REPOSITORY + ".git", ref)
+            new, _ = resolve("FETCH_HEAD")
+            if version and new["version"] != version:
+                raise ValueError("Version tag differs from plugin version")
+        if LOCK.exists():
+            old = json.loads(LOCK.read_text())
+            verified(old)
+            if old != new:
+                store(previous, old)
+        store(LOCK, new)
+    elif action == "rollback":
+        if not previous.exists():
+            raise ValueError("No previous version recorded for this checkout")
+        old = json.loads(previous.read_text())
+        verified(old)
+        store(LOCK, old)
+    elif action == "install" and not LOCK.exists():
+        store(LOCK, resolve("HEAD")[0])
+    if not LOCK.exists():
+        raise ValueError("Run aura install first")
+    lock = json.loads(LOCK.read_text())
+    if action == "install" and re.fullmatch("[0-9a-f]{40}", lock["commit"]):
+        if subprocess.run(["git", "-C", str(SOURCE), "cat-file", "-e", lock["commit"]],
+                          stderr=subprocess.DEVNULL).returncode:
+            git("fetch", "--no-tags", REPOSITORY + ".git", lock["commit"])
+    files = verified(lock)
+    project = PROJECT / ".aura/project.json"
+    if not project.is_file() and action not in ("verify", "rollback", "update"):
+        raise ValueError("Create .aura/project.json with github, target, image and volume_prefix. See the AURA quickstart.")
+    if project.exists():
+        config = json.loads(project.read_text())
+        adapter = config.get("adapter")
+        trust = local / "adapter.json"
+        if not adapter and trust.exists():
+            raise ValueError("Registered project adapter missing. Restore the reviewed project settings.")
+        if adapter:
+            path = (PROJECT / adapter).resolve()
+            if not path.is_relative_to(PROJECT) or path.suffix != ".py":
+                raise ValueError("Invalid project adapter")
+            identity = {"project": digest(project.read_bytes()), "adapter": digest(path.read_bytes())}
+            if action == "install":
+                store(trust, identity)
+            elif action not in ("update", "rollback") and (
+                    not trust.exists() or json.loads(trust.read_text()) != identity):
+                raise ValueError("Review the project adapter and run aura install in this trusted checkout.")
+    if action in ("install", "verify", "update", "rollback"):
+        print(f"AURA {lock['version']} verified · policy API {API} · commit {lock['commit'][:12]}")
+        return
+    with tempfile.TemporaryDirectory(prefix="aura-") as directory:
+        for name, data in files.items():
+            (Path(directory) / name).write_bytes(data)
+        return subprocess.call([sys.executable, "-IB", "-c",
+                                "import sys; sys.path.insert(0, sys.argv.pop(1)); "
+                                "import commands; sys.exit(commands.main(sys.argv[1:]))",
+                                directory, *args])
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main(sys.argv[1:]))
+    except (OSError, KeyError, TypeError, ValueError, subprocess.SubprocessError) as error:
+        sys.exit(f"AURA: {error}")

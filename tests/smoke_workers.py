@@ -1,5 +1,6 @@
 """Run three disposable language fixtures in a local rootless Docker daemon."""
 import argparse
+import json
 import os
 import shutil
 from pathlib import Path
@@ -10,7 +11,8 @@ import uuid
 
 SRC = Path(__file__).resolve().parents[1] / "skills/aura"
 sys.path.insert(0, str(SRC))
-from runtime import image_id, local_docker
+from runtime import digest, image_id, local_docker
+from preflight import check_slot
 
 SAMPLES = {
     "python": ("check.py", "assert 2 + 2 == 4\n", "python3 check.py"),
@@ -18,6 +20,43 @@ SAMPLES = {
              "javac Smoke.java && java Smoke"),
     "javascript": ("check.js", "require('node:assert').equal(2 + 2, 4)\n", "node check.js"),
 }
+
+
+def autonomous_smoke(root, repo, name):
+    """Use a deterministic host reviewer. Do not contact a provider or GitHub."""
+    reviewer = root / "codex"
+    reviewer.write_text("""#!/usr/bin/env python3
+import hashlib, json, sys
+from pathlib import Path
+if "--ephemeral" not in sys.argv or "read-only" not in sys.argv:
+    sys.exit(1)
+item = json.loads(sys.stdin.read().splitlines()[-1])["objective"]
+run = Path(item["directory"])
+patch = (run / "changes.patch").read_bytes()
+result = json.loads((run / "result.json").read_bytes())
+if result["status"] != "passed" or b"+ok" not in patch:
+    sys.exit(2)
+out = Path(sys.argv[sys.argv.index("--output-last-message") + 1])
+out.write_text(json.dumps(dict(objective=dict(verdict="approved", findings="Fixture passed",
+                                             patch_sha256=hashlib.sha256(patch).hexdigest()))))
+""")
+    reviewer.chmod(0o700)
+    env = dict(os.environ, PATH=str(root) + os.pathsep + os.environ["PATH"],
+               XDG_STATE_HOME=str(root / "state"))
+    cmd = [sys.executable, "-B", str(SRC / "workflow.py"), "--github", "fixture/sample",
+           "--epic", "1", "do", "--objective", "Create worker-result containing ok.",
+           "--image", name, "--volume", name, "--hours", "0.1", "--target", "main",
+           "--allow", "worker-result"]
+    subprocess.run(cmd, check=True, cwd=repo, env=env)
+    epic = root / "state/aura" / digest(b"workflow:fixture/sample:1")
+    state = json.loads((epic / "state.json").read_bytes())
+    task = state["tasks"]["objective"]
+    check = json.loads((epic / task["combined_check"] / "result.json").read_bytes())
+    if (task["state"] != "integrated" or task["review"]["verdict"] != "approved"
+            or check["base"] != state["head"] or check["status"] != "passed"
+            or "publication" in state or (repo / "worker-result").exists()):
+        raise RuntimeError("Autonomous integration or checkout isolation failed")
+    print("Autonomous review and combined verification passed")
 
 
 def main():
@@ -41,7 +80,17 @@ def main():
             "COPY codex /usr/local/bin/aura-test-codex/codex\n"
             "ENV PATH=/usr/local/bin/aura-test-codex:${PATH}\nUSER 1000:1000\n")
         stub = context / "codex"
-        stub.write_text("#!/bin/sh\ncat >/dev/null\nprintf 'ok\\n' > worker-result\n")
+        stub.write_text("""#!/bin/sh
+set -eu
+case "$*" in
+  "exec --help") echo '--json --ignore-user-config --ignore-rules'; exit 0;;
+  "login status") test ! -w /codex-home; exit;;
+esac
+test "$CODEX_HOME" = /codex-home
+grep -q ' /codex-home ' /proc/self/mountinfo
+cat >/dev/null
+echo ok > worker-result
+""")
         stub.chmod(0o755)
         # A temporary tag keeps the Dockerfile FROM reference local and stable.
         base_tag = name + "-base"
@@ -50,13 +99,27 @@ def main():
             subprocess.run([*docker, "build", "--pull=false", "--network=none",
                             "--build-arg", "BASE=" + base_tag, "-t", name, str(context)], check=True)
             subprocess.run([*docker, "volume", "create", name], check=True)
+            previous = os.environ.get("XDG_STATE_HOME")
+            try:
+                os.environ["XDG_STATE_HOME"] = str(root / "state")
+                check_slot(docker, image_id(docker, name), name)
+                print("Read-only slot preflight passed")
+            finally:
+                if previous is None:
+                    os.environ.pop("XDG_STATE_HOME", None)
+                else:
+                    os.environ["XDG_STATE_HOME"] = previous
             task = root / "task"
             task.write_text("Create worker-result containing ok.")
             for language, (filename, source, check) in SAMPLES.items():
                 repo = root / language
                 (repo / ".aura").mkdir(parents=True)
                 (repo / filename).write_text(source)
-                (repo / ".aura/verify.sh").write_text('set -eu\ntest -f worker-result\n' + check + '\n')
+                (repo / ".aura/config.json").write_text(json.dumps({"verification": {"network": "none"}}))
+                (repo / ".aura/verify.sh").write_text(
+                    "set -eu\nif grep -q ' /codex-home ' /proc/self/mountinfo; then exit 1; fi\n"
+                    'test "$(ls /sys/class/net)" = lo\n'
+                    "test -f worker-result\n" + check + "\n")
                 for cmd in (["init", "-q"], ["add", "."], ["-c", "user.name=Smoke", "-c",
                              "user.email=smoke@localhost", "commit", "-qm", "fixture"]):
                     subprocess.run(["git", *cmd], cwd=repo, check=True)
@@ -69,6 +132,9 @@ def main():
                         print(log.read_text(errors="replace")[-2000:], file=sys.stderr)
                     raise SystemExit(r.returncode)
                 print(language, "passed")
+            repo = root / "python"
+            subprocess.run(["git", "branch", "-M", "main"], cwd=repo, check=True)
+            autonomous_smoke(root, repo, name)
         finally:
             subprocess.run([*docker, "volume", "rm", name], stdout=subprocess.DEVNULL)
             subprocess.run([*docker, "image", "rm", name, base_tag], stdout=subprocess.DEVNULL)

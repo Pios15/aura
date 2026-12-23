@@ -1,0 +1,496 @@
+import json
+from pathlib import Path
+import shutil
+import subprocess
+from unittest.mock import patch
+
+from test_runner import Fixture, SRC
+from commands import parse, options, review_options
+from runtime import digest
+
+
+class CliTests(Fixture):
+    def setUp(self):
+        super().setUp()
+        self.source = self.root / "aura"
+        self.source.mkdir()
+        shutil.copytree(SRC, self.source / "skills/aura")
+        for name in ("plugin.json", "aura"):
+            shutil.copy(SRC.parents[1] / name, self.source / name)
+        for args in (["init", "-q"], ["add", "."], ["-c", "user.name=Test", "-c",
+                     "user.email=test@localhost", "commit", "-qm", "base"]):
+            subprocess.run(["git", *args], cwd=self.source, check=True, env=self.env)
+        self.project = dict(github="owner/project", target="main", image="fixture", volume_prefix="test-")
+        (self.repo / ".aura/project.json").write_text(json.dumps(self.project))
+
+    def aura(self, *args):
+        return subprocess.run([self.source / "aura", *args], cwd=self.repo, env=self.env,
+                              text=True, capture_output=True, timeout=30)
+
+    def test_install_verify_and_preview_offline(self):
+        result = self.aura("install")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.aura("verify").returncode, 0)
+        plan = [dict(id="docs", title="Document", scope="docs", acceptance="Read", verification="Check")]
+        (self.repo / "plan.json").write_text(json.dumps(plan))
+        result = self.aura("preview", "42")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("<!-- aura:42/docs -->", result.stdout)
+        lock = self.repo / ".aura/aura.lock"
+        metadata = json.loads(lock.read_text())
+        metadata["files"]["run.py"] = "changed"
+        lock.write_text(json.dumps(metadata))
+        self.assertNotEqual(self.aura("verify").returncode, 0)
+
+    def test_operator_slot_and_confirmation(self):
+        args = parse(["approve", "42", "docs", "--slot", "2"])
+        self.assertEqual(options(args, self.project), ["docs", "--volume", "test-2"])
+        scoped = parse(["approve", "42", "docs", "--allow", "a", "--allow", "b"])
+        self.assertEqual(options(scoped, self.project)[-4:], ["--allow", "a", "--allow", "b"])
+        run = self.root / "attempt"
+        run.mkdir()
+        candidate = run / "changes.patch"
+        candidate.write_bytes(b"first")
+        state = dict(tasks=dict(docs=dict(state="review", runs=["attempt"])))
+        with patch("commands.confirm", side_effect=lambda _: candidate.write_bytes(b"second")):
+            result = review_options("accept", self.root, state, "docs")
+        self.assertEqual(result[-1], digest(b"first"))
+        with patch("sys.stdin.isatty", return_value=False), self.assertRaises(ValueError):
+            review_options("accept", self.root, state, "docs")
+
+    def test_short_budget_and_operator_options(self):
+        plan = options(parse(["plan", "8", "--tokens", "500", "--model", "custom"]), self.project)
+        self.assertEqual(plan[-4:], ["--tokens", "500", "--model", "custom"])
+        args = parse(["approve", "8", "docs", "--simple", "--reuse"])
+        self.assertEqual(options(args, self.project)[-2:], ["--simple", "--reuse"])
+
+    def test_shared_review_forwards_task_ids_to_engine(self):
+        state = dict(tasks={key: dict(state="review", runs=[key], run_base="abc")
+                            for key in ("one", "two")})
+        ids = parse(["review", "8", "one", "two"]).task
+        self.assertEqual(review_options("review", self.root, state, ids), ids)
+
+    def test_locked_do_and_status(self):
+        self.assertEqual(self.aura("install").returncode, 0)
+        import subprocess
+        subprocess.run(["git", "branch", "-M", "main"], cwd=self.repo, check=True, env=self.env)
+        args = ["do", "Create result", "--epic", "77", "--hours", "1", "--allow", "result"]
+        result = self.aura(*args)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("integrated", self.aura("status", "77").stdout)
+        self.assertNotEqual(self.aura(*args).returncode, 0)
+        self.assertFalse((self.repo / "result").exists())
+
+    def test_draft_only_with_explicit_grant(self):
+        import shlex
+        self.assertEqual(self.aura("install").returncode, 0)
+        subprocess.run(["git", "branch", "-M", "main"], cwd=self.repo, check=True, env=self.env)
+        self.tool("git", """#!/bin/sh
+case " $* " in
+  *" ls-remote "*"refs/heads/main ") echo "$(git rev-parse HEAD) refs/heads/main"; exit;;
+  *" ls-remote "*) exit 0;;
+  *" push "*) for arg do last=$arg; done
+    echo "$last" >> "$HOME/pushes"; exit;;
+esac
+exec """ + shlex.quote(shutil.which("git")) + ' "$@"\n')
+        self.tool("gh", """#!/usr/bin/env python3
+from pathlib import Path
+import json, sys, subprocess
+if "--input" not in sys.argv:
+    print("[]")
+else:
+    req = json.load(sys.stdin)
+    assert req["draft"] is True
+    assert "Create result" not in json.dumps(req)
+    sha, branch = Path.home().joinpath("pushes").read_text().strip().split(":refs/heads/")
+    assert branch == req["head"]
+    repo = dict(full_name="owner/project")
+    print(json.dumps(dict(head=dict(sha=sha, ref=branch, repo=repo),
+                          base=dict(ref=req["base"], repo=repo, sha=subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()), state="open", draft=True,
+                          html_url="https://example.invalid/pr/77")))
+""")
+        args = ["do", "Create result", "--epic", "77", "--hours", "1", "--allow", "result"]
+        result = self.aura(*args)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse((self.root / "pushes").exists())
+        result = self.aura("auto", "77", "--hours", "1", "--allow", "result", "--draft")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("https://example.invalid/pr/77", result.stdout)
+        self.assertEqual(len((self.root / "pushes").read_text().splitlines()), 1)
+
+    def doctor_fixture(self):
+        from test_runner import DOCKER
+        self.tool("gh", "#!/bin/sh\nexit 99\n")
+        self.tool("codex", """#!/bin/sh
+echo private-identifier >&2
+case "$*" in
+    "exec --help") echo '--json --ephemeral --ignore-user-config --ignore-rules --skip-git-repo-check --output-schema --output-last-message';;
+    "login status") exit 0;;
+    *) exit 99;;
+esac
+""")
+        self.tool("docker", DOCKER.replace("    run)", """    run)
+        echo "$*" >> "$HOME/slots"
+        echo private-identifier >&2
+        case "$*" in *source=test-2,*) exit 11;; esac
+        exit 0;;
+    ignored)"""))
+        subprocess.run(["git", "branch", "-M", "main"], cwd=self.repo, check=True, env=self.env)
+        self.assertEqual(self.aura("install").returncode, 0)
+
+    def test_full_doctor_checks_each_slot_and_redacts_provider_output(self):
+        self.doctor_fixture()
+        self.assertEqual(self.aura("doctor").returncode, 0)
+        self.assertFalse((self.root / "slots").exists())
+        result = self.aura("doctor", "--full", "--slot", "2", "--slot", "1")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Operator slot 2 failed", result.stderr)
+        self.assertIn("Operator slot 1 CLI", result.stdout)
+        self.assertNotIn("private-identifier", result.stdout + result.stderr)
+        flags = (self.root / "slots").read_text()
+        self.assertEqual(flags.count("--network=none"), 2)
+        self.assertEqual(flags.count("target=/codex-home,readonly,volume-nocopy"), 2)
+        result = self.aura("doctor", "--full")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("Unverified", result.stdout)
+
+    def test_full_doctor_respects_adapter_volume_claim(self):
+        from runtime import claims
+        import os
+        self.doctor_fixture()
+        self.project["adapter"] = "policy.py"
+        (self.repo / ".aura/project.json").write_text(json.dumps(self.project))
+        state = self.root / "custom-state"
+        (self.repo / "policy.py").write_text(
+            f"import os\ndef prepare_host(): os.environ['XDG_STATE_HOME'] = {str(state)!r}\n")
+        self.assertEqual(self.aura("install").returncode, 0)
+        with patch.dict(os.environ, XDG_STATE_HOME=str(state)), claims("volume:test-1"):
+            result = self.aura("doctor", "--full")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("claim", result.stderr)
+        self.assertFalse((self.root / "slots").exists())
+
+    def test_doctor_rejects_bad_slots_and_incompatible_reviewer(self):
+        self.doctor_fixture()
+        self.assertNotEqual(self.aura("doctor", "--slot", "1").returncode, 0)
+        self.assertNotEqual(self.aura("doctor", "--full", "--slot", "0").returncode, 0)
+        self.tool("codex", "#!/bin/sh\necho --json\n")
+        result = self.aura("doctor", "--full")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("--output-schema", result.stderr)
+
+    def test_watch_cancel_recover_then_resume_from_verified_patch(self):
+        import time
+        self.assertEqual(self.aura("install").returncode, 0)
+        subprocess.run(["git", "branch", "-M", "main"], cwd=self.repo, check=True, env=self.env)
+        reviewer = self.bin / "fixture-review"
+        original = reviewer.read_text()
+        # The Reviewer is a single blocking process. Cancellation must kill it.
+        self.tool("fixture-review", "#!/bin/sh\ntouch \"$HOME/ready\"\nexec sleep 20\n")
+        cmd = [self.source / "aura", "do", "private objective", "--epic", "77",
+               "--hours", "1", "--allow", "result"]
+        with subprocess.Popen(cmd, cwd=self.repo, env=self.env, stdout=subprocess.PIPE,
+                              stderr=subprocess.PIPE, text=True) as proc:
+            deadline = time.monotonic() + 10
+            while not (self.root / "ready").exists() and proc.poll() is None and time.monotonic() < deadline:
+                time.sleep(.025)
+            self.assertTrue((self.root / "ready").exists())
+            result = self.aura("status", "77", "--json")
+            self.assertNotIn("private objective", result.stdout)
+            self.assertNotIn(str(self.root), result.stdout)
+            snapshot = json.loads(result.stdout)
+            self.assertTrue(snapshot["active"])
+            self.assertEqual(snapshot["tasks"]["objective"]["stage"], "independent_review")
+            self.assertNotEqual(self.aura("recover", "77").returncode, 0)
+            self.assertEqual(self.aura("cancel", "77").returncode, 0)
+            _, stderr = proc.communicate(timeout=6)
+            self.assertIn("cancelled", stderr)
+            self.assertNotEqual(proc.returncode, 0)
+        data = json.loads(self.aura("watch", "77", "--json").stdout)
+        self.assertEqual(data["session"]["status"], "cancelled")
+        self.assertFalse(data["active"])
+        self.assertNotEqual(self.aura("cancel", "77").returncode, 0)
+        self.assertEqual(self.aura("recover", "77").returncode, 0)
+        self.tool("fixture-review", original)
+        resume = self.aura("auto", "77", "--hours", "1")
+        self.assertEqual(resume.returncode, 0, resume.stderr)
+        latest = json.loads(self.aura("status", "77", "--json").stdout)
+        self.assertEqual(latest["session"]["status"], "completed")
+        self.assertEqual(latest["reviewer_usage"]["unknown_usage"], 1)
+        self.assertEqual(latest["reviewer_usage"]["sessions"], 2)
+        self.assertNotEqual(latest["session"]["id"], data["session"]["id"])
+        self.assertEqual(latest["tasks"]["objective"]["attempts"], 1)
+        self.assertEqual(latest["tasks"]["objective"]["state"], "integrated")
+
+    def test_do_allocates_local_id_and_list_filters_projects_and_archives(self):
+        self.assertEqual(self.aura("install").returncode, 0)
+        subprocess.run(["git", "branch", "-M", "main"], cwd=self.repo, check=True, env=self.env)
+        args = ["do", "private text", "--hours", "1", "--allow", "result", "--simple",
+                "--title", "docs: update the result", "--slot", "2", "--tokens", "1234"]
+        result = self.aura(*args)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        listing = self.aura("list", "--json")
+        self.assertNotIn("private text", listing.stdout)
+        item, = json.loads(listing.stdout)["epics"]
+        self.assertEqual(item["integrated"], 1)
+        epic = str(item["epic"])
+        self.assertIn("aura watch " + epic, result.stdout)
+        state_dir = self.root / "state/aura"
+        root = state_dir / digest(("workflow:owner/project:" + epic).encode())
+        state = json.loads((root / "state.json").read_bytes())
+        self.assertEqual(state["public_title"], "docs: update the result")
+        self.assertEqual(state["tasks"]["objective"]["volume"], "test-2")
+        self.assertEqual(state["tasks"]["objective"]["worker"], state["simple_operator"])
+        self.assertEqual(state["limits"]["tokens_per_epic"], 1234)
+        other = state_dir / digest(b"workflow:other/project:777")
+        other.mkdir()
+        (other / "state.json").write_text(json.dumps(dict(state, github="other/project", epic=777)))
+        self.assertEqual(self.aura("archive", epic).returncode, 0)
+        self.assertEqual(json.loads(self.aura("list", "--json").stdout)["epics"], [])
+
+    def test_invalid_do_does_not_leave_a_partial_plan(self):
+        self.assertEqual(self.aura("install").returncode, 0)
+        for option in (["--slot", "0"], ["--title", "one\ntwo"], ["--tokens", "0"]):
+            result = self.aura("do", "private", "--hours", "1", "--allow", "result", *option)
+            self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(json.loads(self.aura("list", "--json").stdout)["epics"], [])
+
+    def test_status_distinguishes_login_and_model_errors_without_private_logs(self):
+        self.assertEqual(self.aura("install").returncode, 0)
+        subprocess.run(["git", "branch", "-M", "main"], cwd=self.repo, check=True, env=self.env)
+        for role, message, category, epic in [
+                ("operator", "refresh token expired", "authentication", "701"),
+                ("reviewer", "model not supported", "model_access", "702")]:
+            with self.subTest(role=role):
+                self.tool("codex", "#!/bin/sh\ncat >/dev/null\ntouch result\n")
+                self.tool("codex" if role == "operator" else "fixture-review",
+                          f'#!/bin/sh\ncat >/dev/null\necho "ERROR: {message} private-identifier" >&2\nexit 1\n')
+                result = self.aura("do", "private objective", "--epic", epic, "--hours", "1",
+                                   "--allow", "result", "--correct-once")
+                self.assertNotEqual(result.returncode, 0)
+                data = self.aura("status", epic, "--json")
+                self.assertEqual(data.returncode, 0, data.stderr)
+                item = json.loads(data.stdout)["tasks"]["objective"]
+                self.assertEqual(item[role + "_hint"], category)
+                self.assertEqual(item["attempts"], 1)
+                self.assertNotIn("private", data.stdout)
+                self.assertNotIn("private", self.aura("status", epic).stdout)
+
+    def test_local_batch_one_command_no_github_and_scoped_slots(self):
+        self.assertEqual(self.aura("install").returncode, 0)
+        subprocess.run(["git", "branch", "-M", "main"], cwd=self.repo, check=True, env=self.env)
+        (self.repo / ".aura/verify.sh").write_text("test -f result || test -f extra\n")
+        subprocess.run(["git", "commit", "-qam", "checks"], cwd=self.repo, check=True, env=self.env)
+        self.tool("gh", '#!/bin/sh\ntouch "$HOME/github"\nexit 99\n')
+        self.tool("codex", """#!/bin/sh
+set -eu
+read -r name
+cat >/dev/null
+if test "$name" = final; then cat result extra > final; else echo "$name" > "$name"; fi
+""")
+        task = dict(id="result", title="result", scope="private objective", acceptance="demo",
+                    verification="demo", allowed_files=["result"])
+        tasks = [task, dict(task, id="extra", title="extra", allowed_files=["extra"]),
+                 dict(task, id="final", title="final", depends_on=["result", "extra"], allowed_files=["final"])]
+        plan = self.root / "plan.json"
+        plan.write_text(json.dumps(tasks))
+        args = ["auto", "--plan", plan, "--hours", "1", "--jobs", "2", "--shared-review",
+                "--allow", "result", "--allow", "extra", "--allow", "final", "--title", "Public"]
+        result = self.aura(*args)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn("private", result.stdout)
+        self.assertFalse((self.root / "github").exists())
+        epic, = json.loads(self.aura("list", "--json").stdout)["epics"]
+        self.assertEqual(epic["integrated"], 3)
+        session = json.loads(self.aura("status", str(epic["epic"]), "--json").stdout)["session"]
+        self.assertEqual(session["usage"], dict(operators=3, reviews=2, tokens=46,
+                                               cached_input_tokens=10, unknown_usage=3))
+        root = self.root / "state/aura" / digest(f"workflow:owner/project:{epic['epic']}".encode())
+        state = json.loads((root / "state.json").read_bytes())
+        self.assertEqual(state["public_title"], "Public")
+        self.assertEqual(len(state["review_sessions"]), 2)
+        receipt = self.aura("evidence", str(epic["epic"]))
+        self.assertEqual(receipt.returncode, 0, receipt.stderr)
+        self.assertEqual(receipt.stdout, self.aura("evidence", str(epic["epic"])).stdout)
+        for private in ("owner/project", "private", "Public", "Fixture review", "test-1", str(root)):
+            self.assertNotIn(private, receipt.stdout)
+        entries = json.loads(receipt.stdout)["integrations"]
+        self.assertEqual(len(entries), 3)
+        parent = state["base"]
+        for entry, task in zip(entries, state["tasks"].values()):
+            self.assertEqual(parent, entry["parent"])
+            self.assertEqual(entry["patch_sha256"], task["reviewed_patch"])
+            self.assertEqual(entry["combined_log_sha256"], task["combined_log_sha256"])
+            parent = entry["commit"]
+        self.assertEqual(parent, state["head"])
+        for actual, expected, slot in zip(state["tasks"].values(), tasks, [1, 2, 1]):
+            self.assertEqual(actual["volume"], f"test-{slot}")
+            self.assertEqual(actual["allowed_files"], expected["allowed_files"])
+            self.assertEqual(actual["grant_required"], "objective")
+        self.assertNotEqual(self.aura(*args, str(epic["epic"])).returncode, 0)
+        self.assertEqual(self.aura("auto", str(epic["epic"]), "--hours", "1").returncode, 0)
+
+    def test_local_batch_cannot_expand_cli_permission_or_select_credentials(self):
+        self.assertEqual(self.aura("install").returncode, 0)
+        subprocess.run(["git", "branch", "-M", "main"], cwd=self.repo, check=True, env=self.env)
+        plan = self.root / "plan.json"
+        task = dict(id="one", title="one", scope="demo", acceptance="demo",
+                    verification="demo", allowed_files=["result"])
+        args = ("auto", "--plan", plan, "--hours", "1")
+        for override in (dict(allowed_files=["other"]), dict(allowed_files=[]), dict(issue=9),
+                         dict(volume="other"), dict(draft=True), dict(depends_on=["missing"])):
+            plan.write_text(json.dumps([dict(task, **override)]))
+            self.assertNotEqual(self.aura(*args, "--allow", "result").returncode, 0)
+        plan.write_text(json.dumps([task]))
+        self.assertNotEqual(self.aura(*args).returncode, 0)
+        self.assertNotEqual(self.aura(*args, "--allow", "result", "--jobs", "3").returncode, 0)
+        self.assertEqual(json.loads(self.aura("list", "--json").stdout)["epics"], [])
+
+    def test_local_update_is_exact_offline_and_reversible(self):
+        lock = self.repo / ".aura/aura.lock"
+        installed = self.aura("install")
+        self.assertEqual(installed.returncode, 0, installed.stderr)
+        original = lock.read_bytes()
+        self.assertIn(json.loads(original)["commit"][:12], installed.stdout)
+        helper = self.source / "skills/aura/commands.py"
+        helper.write_text(helper.read_text() + "\n# development revision\n")
+        subprocess.run(["git", "commit", "-qam", "test change"], check=True, env=self.env, cwd=self.source)
+        revision = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=self.source,
+                                           env=self.env, text=True).strip()
+        for ref in ("HEAD", revision[:12], "0" * 40, "--help"):
+            self.assertNotEqual(self.aura("update", "--local", ref).returncode, 0)
+            self.assertEqual(lock.read_bytes(), original)
+        updated = self.aura("update", "--local", revision)
+        self.assertEqual(updated.returncode, 0, updated.stderr)
+        self.assertIn(revision[:12], updated.stdout)
+        self.assertEqual(json.loads(lock.read_bytes())["commit"], revision)
+        self.assertEqual(self.aura("verify").returncode, 0)
+        self.assertEqual(self.aura("update", "--local", revision).returncode, 0)
+        self.assertEqual(self.aura("rollback").returncode, 0)
+        self.assertEqual(lock.read_bytes(), original)
+
+    def test_unmetered_operator_blocks_further_calls_under_session_threshold(self):
+        self.assertEqual(self.aura("install").returncode, 0)
+        subprocess.run(["git", "branch", "-M", "main"], cwd=self.repo, check=True, env=self.env)
+        args = ("do", "private objective", "--hours", "1", "--epic", "77", "--allow", "result", "--session-tokens")
+        self.assertNotEqual(self.aura(*args, "0").returncode, 0)
+        self.assertNotEqual(self.aura(*args, "500").returncode, 0)
+        status = json.loads(self.aura("status", "77", "--json").stdout)
+        self.assertEqual(status["session"]["token_stop"], "missing_usage")
+        self.assertEqual(status["session"]["token_threshold"], 500)
+        self.assertEqual(status["reviewer_usage"]["sessions"], 0)
+        self.assertEqual(status["tasks"]["objective"]["attempts"], 1)
+        self.assertIn("missing usage", self.aura("status", "77").stdout)
+
+    def install_project_policy(self, api="1"):
+        self.project["adapter"] = "policy.py"
+        (self.repo / ".aura/project.json").write_text(json.dumps(self.project))
+        (self.repo / "policy.py").write_text("AUTONOMY_API = " + api + "\n" + """
+import os
+from pathlib import Path
+import workflow
+
+def prepare_host():
+    os.environ["XDG_STATE_HOME"] = str(Path.home() / "project-state")
+
+def event(name):
+    with (Path.home() / "hooks").open("a") as out:
+        print(name, file=out)
+    if os.getenv("VETO") == name:
+        raise ValueError("project veto")
+
+class Project(workflow.Policy):
+    name = "fixture-v1"
+
+    def configure_operator(self):
+        return workflow.OperatorOptions(read_only=True, isolated_codex="UNISOLATED" not in os.environ)
+
+    def validate_issue(self, repo, number, title, body):
+        assert number == 7
+        event("issue")
+        return os.getenv("ISSUE_REV", "original")
+
+    def authorize_session(self, state, grant):
+        event("session")
+        assert grant["policy"] == self.name
+        assert state["tasks"]["docs"]["allowed_files"] == ["result"]
+        # The hook receives snapshots, so mutations cannot change the run.
+        grant["paths"].clear()
+        state["tasks"].clear()
+        return {"true": True, "false": False, "integer": 1}.get(os.getenv("ALLOW"))
+
+    def before_dispatch(self, state, key, task):
+        event("dispatch")
+
+    def validate_candidate(self, root, state, key, task, patch, approved_hash):
+        event("candidate")
+
+    def before_publish(self, state, approved_head):
+        event("publish")
+
+def run_aura(entry_dir, args):
+    flags = list(args.options)
+    if args.action == "plan":
+        flags.extend(["--target", "main"])
+    workflow.publication.verify_target = lambda *a: "fixture"
+    workflow.publication.deliver = lambda *a: event("remote")
+    return workflow.main(Project(), ["--github", "owner/project", "--epic", str(args.epic),
+                                     args.action, *flags])
+""")
+        task = dict(id="docs", title="docs", scope="demo", acceptance="demo", verification="demo", issue=7)
+        (self.repo / "plan.json").write_text(json.dumps([task]))
+        self.assertEqual(self.aura("install").returncode, 0)
+
+    def test_adapter_autonomy_requires_declared_api_and_existing_scoped_plan(self):
+        auto = ("auto", "71", "--hours", "1", "--allow", "result")
+        for version in ("None", "True", "2"):
+            self.install_project_policy(version)
+            denied = self.aura(*auto)
+            self.assertNotEqual(denied.returncode, 0)
+            self.assertIn("no autonomous execution contract", denied.stderr)
+        self.install_project_policy()
+        for flags in (("do", "task", "--hours", "1", "--allow", "result"),
+                      (*auto, "--plan", "plan.json")):
+            self.assertIn("existing approved epic", self.aura(*flags).stderr)
+        self.assertEqual(self.aura("plan", "71").returncode, 0)
+        self.assertEqual(self.aura("approve", "71", "docs").returncode, 0)
+        self.env["ALLOW"] = "true"
+        self.assertIn("scoped approvals", self.aura(*auto).stderr)
+        self.env["UNISOLATED"] = "1"
+        self.assertEqual(self.aura("plan", "72").returncode, 0)
+        self.assertEqual(self.aura("approve", "72", "docs", "--allow", "result").returncode, 0)
+        self.assertIn("requires isolated Codex", self.aura("auto", "72", "--hours", "1").stderr)
+        del self.env["UNISOLATED"]
+        self.assertIn("Incompatible", self.aura("auto", "72", "--hours", "1").stderr)
+        self.assertNotIn("session", (self.root / "hooks").read_text())
+
+    def test_adapter_grant_vetoes_and_resume_use_the_same_policy(self):
+        self.install_project_policy()
+        self.assertEqual(self.aura("plan", "71").returncode, 0)
+        self.assertEqual(self.aura("approve", "71", "docs", "--allow", "result").returncode, 0)
+        auto = ("auto", "71", "--hours", "1", "--draft")
+        def status():
+            return json.loads(self.aura("status", "71", "--json").stdout)
+        for permission in ("false", "integer", "missing"):
+            self.env["ALLOW"] = permission
+            self.assertIn("declined", self.aura(*auto).stderr)
+            self.assertIsNone(status()["session"])
+        self.env["ALLOW"] = "true"
+        self.env["ISSUE_REV"] = "edited"
+        self.assertNotEqual(self.aura(*auto).returncode, 0)
+        self.assertEqual(status()["usage"]["attempts"], 0)
+        del self.env["ISSUE_REV"]
+        for veto, attempts, stage in (("dispatch", 0, "approved"), ("candidate", 1, "review"),
+                                     ("publish", 1, "integrated")):
+            self.env["VETO"] = veto
+            result = self.aura(*auto)
+            self.assertNotEqual(result.returncode, 0)
+            data = status()
+            self.assertEqual(data["usage"]["attempts"], attempts, result.stderr)
+            self.assertEqual(data["tasks"]["docs"]["state"], stage, result.stderr)
+            self.assertNotIn("remote", (self.root / "hooks").read_text())
+        self.assertEqual(data["reviewer_usage"]["sessions"], 1)
+        self.env["ALLOW"] = "false"
+        self.assertIn("declined", self.aura(*auto).stderr)
+        self.assertEqual(self.aura("evidence", "71").returncode, 0)
+        self.assertNotIn("remote", (self.root / "hooks").read_text())
