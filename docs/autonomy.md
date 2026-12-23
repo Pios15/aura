@@ -212,6 +212,10 @@ After diagnosing a transient verifier failure, use
 check of the same candidate. A successful recheck still needs review and
 combined verification. An autonomous session never starts this retry.
 
+Once all assignments are integrated, run
+[`aura evidence EPIC`](guide.md#check-a-completed-epic-locally) to validate
+the local history and emit a receipt without publishing.
+
 ## Trust boundaries
 
 Only list ordinary non-executable files. AURA checks actual Git paths and

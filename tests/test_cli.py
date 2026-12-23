@@ -309,6 +309,20 @@ if test "$name" = final; then cat result extra > final; else echo "$name" > "$na
         state = json.loads((root / "state.json").read_bytes())
         self.assertEqual(state["public_title"], "Public")
         self.assertEqual(len(state["review_sessions"]), 2)
+        receipt = self.aura("evidence", str(epic["epic"]))
+        self.assertEqual(receipt.returncode, 0, receipt.stderr)
+        self.assertEqual(receipt.stdout, self.aura("evidence", str(epic["epic"])).stdout)
+        for private in ("owner/project", "private", "Public", "Fixture review", "test-1", str(root)):
+            self.assertNotIn(private, receipt.stdout)
+        entries = json.loads(receipt.stdout)["integrations"]
+        self.assertEqual(len(entries), 3)
+        parent = state["base"]
+        for entry, task in zip(entries, state["tasks"].values()):
+            self.assertEqual(parent, entry["parent"])
+            self.assertEqual(entry["patch_sha256"], task["reviewed_patch"])
+            self.assertEqual(entry["combined_log_sha256"], task["combined_log_sha256"])
+            parent = entry["commit"]
+        self.assertEqual(parent, state["head"])
         for actual, expected, slot in zip(state["tasks"].values(), tasks, [1, 2, 1]):
             self.assertEqual(actual["volume"], f"test-{slot}")
             self.assertEqual(actual["allowed_files"], expected["allowed_files"])

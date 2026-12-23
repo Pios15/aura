@@ -25,7 +25,7 @@ from contracts import AttemptResult, Decision, STATE_VERSION, load_state, read_r
 from issues import github, requests
 from usage import check_session_budget, reviewer_usage, usage_summary
 from runtime import LIMIT_DEFAULTS, DISPATCH_DEFAULTS, project_config, role_settings, worker_flags
-from runtime import claims, digest, image_id, local_docker, output, save, state_dir
+from runtime import claims, digest, file_digest, image_id, local_docker, output, save, state_dir
 
 
 def now():
@@ -519,7 +519,7 @@ def verify_combined(root, state, head, directory):
     combined = read_result(raw)
     if (combined.get("status") != "passed" or combined.get("base") != head
             or combined.get("image") != state["image"] or combined.get("policy_base") != state["base"]
-            or combined.get("patch_sha256") != digest(b"")):
+            or combined.get("input_sha256") != digest(b"") or combined.get("patch_sha256") != digest(b"")):
         raise ValueError("Combined verification evidence mismatch")
     return digest(raw)
 
@@ -543,18 +543,20 @@ def integrate(root, state, key, task, approved_hash, policy=DEFAULT, *, grant=No
     check = root / ("combined-" + uuid.uuid4().hex)
     empty = root / "empty.patch"
     empty.write_bytes(b"")
-    cmd = runner(root, state, head, "--verify-patch", empty, "--output", check)
+    cmd = runner(root, state, head, "--verify-patch", empty, "--verify-sha256", digest(b""), "--output", check)
     if grant:
         cmd.extend(["--until", str(until)])
     autonomy.checkpoint(root, grant)
     if run_child(cmd, lease):
         raise ValueError("Combined verification failed")
     combined_sha256 = verify_combined(root, state, head, check.name)
+    combined_log = file_digest(check / "verify.log")
     autonomy.checkpoint(root, grant)
     git(repo, "update-ref", "refs/aura/integrated/" + key, head)
     task.update(state="integrated", commit=head, accepted_by=os.getuid(), accepted=now(),
                 acceptance_grant=grant["id"] if grant else None,
-                reviewed_patch=approved_hash, combined_check=check.name, combined_sha256=combined_sha256)
+                reviewed_patch=approved_hash, combined_check=check.name,
+                combined_sha256=combined_sha256, combined_log_sha256=combined_log)
     state["head"] = head
     state.pop("publication", None)
 
@@ -581,6 +583,9 @@ def publish(root, state, approved_head, policy=DEFAULT, *, draft=False, grant=No
 
 def validate_integration(root, state, policy):
     """Walk backwards from the proposed head, replaying each reviewed patch."""
+    if any(t["state"] != "integrated" for t in state["tasks"].values()):
+        raise ValueError("Evidence requires a fully integrated epic")
+    history = []
     remaining = {t["commit"]: t for t in state["tasks"].values()}
     if not remaining or len(remaining) != len(state["tasks"]):
         raise ValueError("Missing or duplicate integration commits")
@@ -596,14 +601,23 @@ def validate_integration(root, state, policy):
         combined = verify_combined(root, state, head, task["combined_check"])
         if task.get("combined_sha256", combined) != combined:
             raise ValueError("Combined verification evidence changed")
+        combined_log = task.get("combined_log_sha256")
+        if combined_log is not None and file_digest(root / task["combined_check"] / "verify.log") != combined_log:
+            raise ValueError("Combined verification log changed")
         info = git(root / "objects.git", "show", "-s", "--format=%T %P", head).decode().split()
         if len(info) != 2 or info[0] != apply_tree(root, info[1], patch):
             raise ValueError("Integrated tree differs from the reviewed patch")
         if "allowed_files" in task:
             check_scope(root / "objects.git", info[1], head, task["allowed_files"])
+        history.append(dict(commit=head, parent=info[1], tree=info[0], candidate_base=ref.base,
+                            patch_sha256=ref.patch_sha256, assignment_sha256=ref.assignment_sha256,
+                            result_sha256=ref.result_sha256, evidence_sha256=ref.evidence_sha256,
+                            reverified="recheck" in task, review_sha256=sha(task["review"]),
+                            combined_sha256=combined, combined_log_sha256=combined_log))
         head = info[1]
     if head != state["base"]:
         raise ValueError("Integration history does not start at the pinned base")
+    return dict(schema=1, base=head, head=state["head"], integrations=history[::-1])
 
 
 def autonomous(root, state, args, policy, persist, lease, until, session):
@@ -821,6 +835,9 @@ def main(policy=DEFAULT, argv=None):
                 save(path, state)
             if args.action == "archive":
                 print(ledger.archive(root))
+                return 0
+            if args.action == "evidence":
+                print(json.dumps(validate_integration(root, state, policy), indent=2))
                 return 0
             if args.action == "status":
                 state["usage"] = usage_summary(state.get("attempts", []))

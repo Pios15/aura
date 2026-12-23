@@ -18,7 +18,7 @@ from contracts import load_state
 from runtime import digest, image_id, local_docker, project_config, state_dir
 
 ISSUE_ACTIONS = {"preview-issues": [], "publish-issues": ["--publish"], "reconcile-issues": []}
-WORKFLOW_ACTIONS = ("plan", "approve", "dispatch", "status", "recover", "reverify", "reconcile-pr", "review", "accept", "reject", "archive", "publish")
+WORKFLOW_ACTIONS = ("plan", "approve", "dispatch", "status", "evidence", "recover", "reverify", "reconcile-pr", "review", "accept", "reject", "archive", "publish")
 ROLE_ACTIONS = ("coordinator", "reviewer")
 ALIASES = {"run": "dispatch", "preview": "preview-issues", "create-issues": "publish-issues"}
 
@@ -165,7 +165,7 @@ def parse(argv):
         else:
             sub.add_argument("epic", type=int, nargs="?")
         workflow_cli.grant_options(sub, action)
-    for name in (*ALIASES, "plan", "approve", "status", "watch", "cancel", "recover", "reverify", "reconcile-pr", "review", "accept", "reject",
+    for name in (*ALIASES, "plan", "approve", "status", "evidence", "watch", "cancel", "recover", "reverify", "reconcile-pr", "review", "accept", "reject",
                  "publish", "archive", *ROLE_ACTIONS):
         sub = subs.add_parser(name)
         if name in ROLE_ACTIONS:

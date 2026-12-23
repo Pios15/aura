@@ -57,6 +57,7 @@ def parse(argv=None):
             auto.add_argument("--image")
             auto.add_argument("--volume-prefix")
     subs.add_parser("status")
+    subs.add_parser("evidence")
     subs.add_parser("recover")
     subs.add_parser("reverify").add_argument("id")
     subs.add_parser("reconcile-pr").add_argument("--confirm-absent", action="store_true", required=True)

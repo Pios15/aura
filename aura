@@ -37,6 +37,7 @@ HELP = """AURA · run from the project root
   aura run 42                Run approved assignments
   aura list [--json]         List current epics for this project
   aura status 42 [--json]    Show assignment progress
+  aura evidence 42           Check integrated history and print a JSON receipt
   aura watch 42 [--json]     Follow an active autonomous session
   aura cancel 42             Request cancellation of the current grant
   aura recover 42            Reconcile interrupted tasks without launching workers

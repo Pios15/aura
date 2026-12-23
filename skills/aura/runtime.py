@@ -16,6 +16,14 @@ def digest(data):
     return hashlib.sha256(data).hexdigest()
 
 
+def file_digest(path: Path) -> str:
+    entry = hashlib.sha256()
+    with path.open("rb") as stream:
+        for chunk in iter(lambda: stream.read(65536), b""):
+            entry.update(chunk)
+    return entry.hexdigest()
+
+
 def state_dir():
     root = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local/state") / "aura"
     root.mkdir(mode=0o700, parents=True, exist_ok=True)

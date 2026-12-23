@@ -5,7 +5,7 @@ import json
 from typing import Optional
 
 from contracts import read_result
-from runtime import digest
+from runtime import digest, file_digest
 
 
 @dataclass(frozen=True)
@@ -25,11 +25,7 @@ def evidence_digest(run):
         path = run / name
         if name != "worker.log" and not path.exists():
             continue  # Older runs combine verification and Operator logs.
-        entry = hashlib.sha256()
-        with path.open("rb") as stream:
-            for chunk in iter(lambda: stream.read(65536), b""):
-                entry.update(chunk)
-        result.update(name.encode() + entry.digest())
+        result.update(name.encode() + bytes.fromhex(file_digest(path)))
     return result.hexdigest()
 
 
@@ -77,7 +73,7 @@ def candidate(root, state, task, assignment):
     if (any(check.get(k) != v for k, v in expected.items())
             or (directory / "changes.patch").read_bytes() != patch):
         raise ValueError("Reverification failed or evidence changed")
-    log = digest((directory / "verify.log").read_bytes())
+    log = file_digest(directory / "verify.log")
     evidence = digest((original.evidence_sha256 + digest(raw) + log).encode())
     return replace(original, evidence_sha256=evidence), patch
 

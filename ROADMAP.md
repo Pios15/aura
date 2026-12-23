@@ -34,9 +34,9 @@ and a [setup guide](docs/guide.md).
 
 1. Run clean installs and [rootless container tests](docs/guide.md#verification)
    on supported hosts. Include interrupted Docker startup and cancellation.
-2. Add failure injection at the Git ref and state write boundary. Demonstrate
-   that recovery cannot advance a dependency or spend a second reservation
-   without evidence.
+2. Extend the Git ref interruption regression to storage failures.
+   Demonstrate that recovery cannot advance a dependency or spend a second
+   reservation without evidence.
 3. Preserve the flat helper layout and policy API while separating orchestration
    from CLI input. Keep decision logic testable without subprocesses.
 4. Document the adapter trust boundary, including imports and local account

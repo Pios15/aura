@@ -392,6 +392,30 @@ or revised issue, run `aura archive` to retain the old evidence and plan again.
 Locks and journals coordinate processes sharing one host/user/state directory.
 Coordinate separate machines explicitly.
 
+## Check a completed epic locally
+
+Run `aura evidence 42` to validate all recorded approvals, review verdicts,
+candidate evidence and combined verifier reports. The command walks back
+from the saved head and applies each patch to its recorded parent in a
+temporary Git index. Every resulting tree must match the integrated commit.
+If any task is incomplete or a check fails, the command exits unsuccessfully
+without emitting a receipt.
+
+Schema 1 JSON includes the base and head commit IDs and one entry per
+integration in commit order. Each entry identifies the commit, parent,
+tree, original candidate base, assignment and patch digests, original
+runner report digest, evidence digest, review record digest, recheck flag
+and combined verifier report and log digests. Older integrations can have
+a null combined log digest. The review digest covers the local record
+including findings. The text of those findings stays private.
+
+The receipt omits prompts, filenames, account details, paths, URLs,
+task names, raw logs and repository names. Hashes can still identify a
+repository or known inputs. Inspect the JSON before sharing it. This is
+a consistency check of trusted local records. Anyone able to rewrite
+those records could also replace the hashes. The command does not rerun
+tests, contact GitHub or attest to the current PR state.
+
 ## Trusted project policies (API v1)
 
 A trusted host launcher can subclass `workflow.Policy`, give it a stable,

@@ -403,6 +403,13 @@ echo '{"type":"turn.completed","usage":{"input_tokens":10,"cached_input_tokens":
         self.flow("auto", "--target", "main", "--hours", 1, "--allow", "result")
         state = self.status()
         validate_integration(root, state, DEFAULT)
+        log = root / state["tasks"]["docs"]["combined_check"] / "verify.log"
+        original = log.read_bytes()
+        log.write_text("changed")
+        self.assertEqual(self.flow("evidence", ok=False), "")
+        with self.assertRaisesRegex(ValueError, "log changed"):
+            validate_integration(root, state, DEFAULT)
+        log.write_bytes(original)
         report = root / state["tasks"]["docs"]["combined_check"] / "result.json"
         report.write_bytes(report.read_bytes() + b"\n")
         with self.assertRaisesRegex(ValueError, "evidence changed"):
@@ -526,6 +533,7 @@ fi
         del self.env["FIXTURE_EXIT"]
         self.tool("codex", "#!/bin/sh\ntouch \"$HOME/unexpected\"\nexit 1\n")
         self.flow("reverify", "docs")
+        self.assertEqual(self.flow("evidence", ok=False), "")
         self.flow("reverify", "docs", ok=False)
         self.assertEqual(self.status()["tasks"]["docs"]["state"], "review")
         self.assertFalse((self.root / "unexpected").exists())
@@ -541,6 +549,7 @@ fi
             log.write_bytes(before)
         self.flow(*accept)
         self.assertEqual(self.status()["tasks"]["docs"]["state"], "integrated")
+        self.assertTrue(json.loads(self.flow("evidence"))["integrations"][0]["reverified"])
 
     def test_session_threshold_pauses_before_review_and_resumes_without_operator(self):
         from monitor import snapshot
@@ -572,3 +581,45 @@ fi
         self.assertEqual(state["tasks"]["docs"]["review"]["verdict"], "changes_requested")
         self.assertEqual(state["usage"]["attempts"], 1)
         self.assertNotIn("corrections", state["grants"][-1])
+
+    def test_interruption_after_git_ref_does_not_authorize_or_repeat_provider_work(self):
+        import subprocess
+        import sys
+        from test_runner import SRC
+        from workflow import git
+        root = self.efficiency_plan()
+        self.flow("approve", "docs", "--volume", "test", "--allow", "result")
+        # Exit the disposable coordinator without running finally blocks.
+        crash = """
+import os, sys
+sys.path.insert(0, sys.argv[1])
+import workflow
+real_git = workflow.git
+
+def interrupt_after_write(repo, *args, **kwargs):
+    result = real_git(repo, *args, **kwargs)
+    if args[0] == "update-ref" and args[1] == "refs/aura/integrated/docs":
+        os._exit(79)
+    return result
+
+workflow.git = interrupt_after_write
+workflow.main(argv=["--github", "owner/project", "--epic", "8",
+                    "auto", "--target", "main", "--hours", "1"])
+"""
+        proc = subprocess.run([sys.executable, "-IB", "-c", crash, str(SRC)], cwd=self.repo,
+                              env=self.env, capture_output=True, timeout=30)
+        self.assertEqual(proc.returncode, 79, proc.stderr)
+        self.assertTrue(git(root / "objects.git", "rev-parse", "refs/aura/integrated/docs"))
+        state = self.status()
+        self.assertEqual(state["tasks"]["docs"]["stage"], "combined_verification")
+        self.flow("recover")
+        recovered = self.status()
+        self.assertEqual(recovered["head"], state["base"])
+        self.assertEqual(recovered["tasks"]["docs"]["state"], "review")
+        self.flow("evidence", ok=False)
+        self.flow("auto", "--target", "main", "--hours", 1)
+        final = self.status()
+        self.assertEqual(final["usage"]["attempts"], 1)
+        self.assertEqual(final["reviewer_usage"]["sessions"], 1)
+        self.assertEqual(len(list(root.glob("combined-*/result.json"))), 2)
+        self.assertEqual(json.loads(self.flow("evidence"))["head"], final["head"])
