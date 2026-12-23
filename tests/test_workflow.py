@@ -676,3 +676,48 @@ workflow.main(argv=["--github", "owner/project", "--epic", "8",
         self.flow("auto", "--target", "main", "--hours", "1")
         self.assertEqual((self.root / "calls").read_text(), "call\ncall\n")
         self.assertEqual(self.status()["tasks"]["second"]["state"], "integrated")
+
+    def test_disk_full_after_ref_update_cannot_release_dependent_work(self):
+        import subprocess
+        import sys
+        from pathlib import Path
+        from test_runner import SRC
+        first = dict(id="first", title="first", scope="add", acceptance="check", verification="verify")
+        plan = self.root / "plan.json"
+        plan.write_text(json.dumps([first, dict(first, id="second", title="second", depends_on=["first"])]))
+        root = Path(self.flow("plan", "--plan", plan, "--image", "fixture", "--target", "main"))
+        self.tool("codex", '#!/bin/sh\nhead -1 >> result\n')
+        for key in ("first", "second"):
+            self.flow("approve", key, "--volume", "slot", "--allow", "result")
+        failure = """
+import errno, sys
+sys.path.insert(0, sys.argv[1])
+import workflow
+save = workflow.save
+
+def fail_commit(path, data):
+    if path.name == "state.json" and data["tasks"]["first"]["state"] == "integrated":
+        raise OSError(errno.ENOSPC, "disk full")
+    save(path, data)
+
+workflow.save = fail_commit
+workflow.main(argv=["--github", "owner/project", "--epic", "8",
+                    "auto", "--target", "main", "--hours", "1"])
+"""
+        proc = subprocess.run([sys.executable, "-IB", "-c", failure, str(SRC)], cwd=self.repo,
+                              env=self.env, capture_output=True, timeout=30)
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertIn(b"disk full", proc.stderr)
+        self.assertNotIn(b"first integrated", proc.stdout)
+        self.flow("recover")
+        saved = self.status()
+        self.assertEqual(saved["head"], saved["base"])
+        self.assertEqual(saved["tasks"]["first"]["state"], "review")
+        self.assertFalse(saved["tasks"]["second"]["runs"])
+        self.assertEqual(saved["usage"]["attempts"], 1)
+        self.flow("auto", "--target", "main", "--hours", "1")
+        final = self.status()
+        self.assertEqual(final["usage"]["attempts"], 2)
+        self.assertEqual(final["reviewer_usage"]["sessions"], 2)
+        self.assertEqual(final["tasks"]["second"]["run_base"], final["tasks"]["first"]["commit"])
+        self.assertEqual(len(list(root.glob("combined-*/result.json"))), 3)

@@ -494,3 +494,32 @@ def run_aura(entry_dir, args):
         self.assertIn("declined", self.aura(*auto).stderr)
         self.assertEqual(self.aura("evidence", "71").returncode, 0)
         self.assertNotIn("remote", (self.root / "hooks").read_text())
+
+    def test_tagged_upgrade_and_rollback_without_network(self):
+        def git(*args):
+            return subprocess.check_output(["git", *args], cwd=self.source, env=self.env, text=True).strip()
+
+        # Route the launcher's fixed upstream URL only to this fixture.
+        upstream = self.root / "upstream.git"
+        self.env["GIT_ALLOW_PROTOCOL"] = "file"
+        git("clone", "--bare", "-q", ".", str(upstream))
+        git("config", "url." + upstream.as_uri() + ".insteadOf", "https://github.com/Pios15/aura.git")
+        version = json.loads((self.source / "plugin.json").read_bytes())["version"]
+        release = git("rev-parse", "HEAD")
+        git("-C", str(upstream), "tag", "v" + version, release)
+        git("-C", str(upstream), "tag", "v99.0.0", release)
+        metadata = self.source / "plugin.json"
+        metadata.write_text(json.dumps(dict(json.loads(metadata.read_bytes()), version="0.6.0")))
+        git("commit", "-qam", "alternate lock")
+        self.assertEqual(self.aura("install").returncode, 0)
+        lock = self.repo / ".aura/aura.lock"
+        original = lock.read_bytes()
+        mismatch = self.aura("update", "99.0.0")
+        self.assertIn("differs from plugin version", mismatch.stderr)
+        self.assertEqual(lock.read_bytes(), original)
+        result = self.aura("update", version)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(lock.read_bytes())["commit"], release)
+        self.assertEqual(self.aura("verify").returncode, 0)
+        self.assertEqual(self.aura("rollback").returncode, 0)
+        self.assertEqual(lock.read_bytes(), original)

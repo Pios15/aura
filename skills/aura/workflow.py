@@ -822,11 +822,12 @@ def execute_grant(root, state, args, policy, persist, lease, until, grant):
                 persist()
                 integrate(root, state, key, task, record["candidate"]["patch_sha256"], policy,
                           grant=grant, until=until, lease=lease)
-                print(key, "integrated", flush=True)
             except failures as error:
                 park([key], error)
             task.pop("stage", None)
             persist()
+            if task["state"] == "integrated":
+                print(key, "integrated", flush=True)
     if any(t["state"] != "integrated" for t in tasks.values()):
         raise ValueError("Some assignments need attention. Publication withheld.")
     if args.draft:

@@ -30,7 +30,7 @@ the public issue, workflow and role action lists in `commands.py`.
 
 Run `aura doctor` to check the host after building the image and configuring
 the login volumes below. Use `aura verify` for offline integrity checks.
-Use `aura update` for upstream main or `aura update 0.5.0` for a published
+Use `aura update` for upstream main or `aura update 0.7.0` for a published
 version tag. Review and commit the new lock. `aura rollback` restores the
 previous local lock. The launcher itself follows its trusted checkout.
 
@@ -601,7 +601,8 @@ The image must provide the three toolchains. Use `--node-binary PATH` to include
 a compatible standalone Node executable if needed. The smoke harness creates
 and removes its own image tags and empty volume and uses a deterministic
 Operator command. It also checks read-only slot access, the absence of the
-Operator volume in verification, and autonomous integration through a
+Operator volume in verification, loopback-only verifier networking, cancellation
+after container creation and during execution, and autonomous integration through a
 deterministic host Reviewer and real combined verifier. It requires no
 GitHub or Codex login.
 
