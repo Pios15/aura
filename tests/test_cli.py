@@ -254,3 +254,24 @@ esac
             result = self.aura("do", "private", "--hours", "1", "--allow", "result", *option)
             self.assertNotEqual(result.returncode, 0)
         self.assertEqual(json.loads(self.aura("list", "--json").stdout)["epics"], [])
+
+    def test_status_distinguishes_login_and_model_errors_without_private_logs(self):
+        self.assertEqual(self.aura("install").returncode, 0)
+        subprocess.run(["git", "branch", "-M", "main"], cwd=self.repo, check=True, env=self.env)
+        for role, message, category, epic in [
+                ("operator", "refresh token expired", "authentication", "701"),
+                ("reviewer", "model not supported", "model_access", "702")]:
+            with self.subTest(role=role):
+                self.tool("codex", "#!/bin/sh\ncat >/dev/null\ntouch result\n")
+                self.tool("codex" if role == "operator" else "fixture-review",
+                          f'#!/bin/sh\ncat >/dev/null\necho "ERROR: {message} private-identifier" >&2\nexit 1\n')
+                result = self.aura("do", "private objective", "--epic", epic, "--hours", "1",
+                                   "--allow", "result", "--correct-once")
+                self.assertNotEqual(result.returncode, 0)
+                data = self.aura("status", epic, "--json")
+                self.assertEqual(data.returncode, 0, data.stderr)
+                item = json.loads(data.stdout)["tasks"]["objective"]
+                self.assertEqual(item[role + "_hint"], category)
+                self.assertEqual(item["attempts"], 1)
+                self.assertNotIn("private", data.stdout)
+                self.assertNotIn("private", self.aura("status", epic).stdout)

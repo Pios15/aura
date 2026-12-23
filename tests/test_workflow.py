@@ -169,6 +169,10 @@ echo '{"type":"turn.completed","usage":{"input_tokens":10,"cached_input_tokens":
         report = json.loads((run / "result.json").read_text())
         self.assertEqual(report["requested_worker"], dict(model="small", reasoning_effort="low"))
         self.assertEqual(report["reference_sha256"], task["reuse"]["sha256"])
+        from monitor import snapshot
+        item = snapshot(root, self.status())["tasks"]["docs"]
+        self.assertEqual(item["operator_usage"]["tokens"], 24)
+        self.assertEqual(item["repeat_usage"], dict(tokens=12, cached_input_tokens=7, unknown_usage=0))
         self.assertIn("fix", (self.root / "prompt").read_text())
         self.assertIn("+original\n+revised", (run / "changes.patch").read_text())
         self.flow("review", "docs")

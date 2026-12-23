@@ -42,3 +42,20 @@ class ProviderTests(unittest.TestCase):
         self.assertIn("sandbox_workspace_write.network_access=false", command)
         self.assertIn("--ignore-rules", command)
         self.assertNotIn("--model", command)
+
+    def test_only_diagnostic_messages_produce_advisory_categories(self):
+        import json
+        from codex_provider import failure_hint
+        with tempfile.TemporaryDirectory() as tmp:
+            log = Path(tmp) / "provider"
+            for message, hint in [("401 Unauthorized", "authentication"),
+                                  ("The model is not supported", "model_access"),
+                                  ("You hit your usage limit", "quota"),
+                                  ("429 Too Many Requests", "rate_limit"),
+                                  ("An unrelated failure", None)]:
+                with self.subTest(message=message):
+                    log.write_text(json.dumps(dict(type="turn.failed", error=dict(message=message))))
+                    self.assertEqual(failure_hint(log), hint)
+            log.write_text('{"type":"item.completed","message":"401 unauthorized"}\n'
+                           'prompt mentions a usage limit\n')
+            self.assertIsNone(failure_hint(log))

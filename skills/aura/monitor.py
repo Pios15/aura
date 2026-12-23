@@ -6,6 +6,13 @@ import time
 
 import autonomy
 
+HINTS = {
+    "authentication": "check login",
+    "model_access": "check model access",
+    "quota": "check remaining allowance",
+    "rate_limit": "check rate limits",
+}
+
 
 def summarize(reports):
     tokens = cached = unknown = 0
@@ -72,6 +79,15 @@ def next_action(task, active, waiting):
     return "wait" if active else "dispatch"
 
 
+def attempt_reports(root, runs):
+    for name in runs:
+        try:
+            data = json.loads((root / name / "result.json").read_bytes())
+        except (FileNotFoundError, ValueError):
+            data = {}
+        yield data if isinstance(data, dict) else {}
+
+
 def snapshot(root, state, now=None):
     now = now or datetime.now(timezone.utc)
     grant = (state.get("grants") or [{}])[-1]
@@ -96,15 +112,21 @@ def snapshot(root, state, now=None):
         item = dict(state=task["state"], attempts=len(task["runs"]), waiting_for=waiting,
                     verdict=task.get("review", {}).get("verdict"), blocked=bool(task.get("blocked")),
                     next_action=next_action(task, active, waiting))
-        if task["runs"]:
-            path = root / task["runs"][-1] / "result.json"
-            try:
-                result = json.loads(path.read_bytes())
-                item["last_result"] = result["status"]
-                if task["state"] == "running":
-                    stage = result.get("stage", "snapshot")
-            except (FileNotFoundError, ValueError, KeyError, TypeError):
-                item["last_result"] = "unavailable"
+        reports = list(attempt_reports(root, task["runs"]))
+        item["operator_usage"] = summarize(report.get("usage") for report in reports)
+        item["repeat_usage"] = summarize(report.get("usage") for report in reports[1:])
+        if reports:
+            result = reports[-1]
+            item["last_result"] = result.get("status", "unavailable")
+            if task["state"] == "running":
+                stage = result.get("stage", "snapshot")
+            if task["state"] == "failed" and result.get("status") == "operator_failed":
+                hint = result.get("provider_hint")
+                if isinstance(hint, str) and hint in HINTS:
+                    item["operator_hint"] = hint
+            hint = task.get("review_hint")
+            if task["state"] == "review" and isinstance(hint, str) and hint in HINTS:
+                item["reviewer_hint"] = hint
         item["stage"] = stage
         tasks[key] = item
     pub = state.get("publication", {})
@@ -126,6 +148,18 @@ def render(data):
         lines.append(f"Autonomy {session['status']}{remaining} · up to {session['jobs']} concurrent")
     for key, task in data["tasks"].items():
         parts = [key, task["stage"], f"{task['attempts']} attempts"]
+        if task["attempts"]:
+            usage = task["operator_usage"]
+            parts.append(f"{usage['tokens']:,} reported Operator tokens")
+            if task["attempts"] > 1:
+                repeat = task["repeat_usage"]
+                parts.append(f"{repeat['tokens']:,} after first attempt")
+            if usage["unknown_usage"]:
+                parts.append(f"{usage['unknown_usage']} unmetered")
+        for role in ("operator", "reviewer"):
+            hint = task.get(role + "_hint")
+            if hint:
+                parts.append(role.title() + " · " + HINTS[hint])
         if task["verdict"]:
             parts.append(task["verdict"])
         if task["blocked"]:

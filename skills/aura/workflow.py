@@ -259,6 +259,7 @@ def approve_task(root, state, task, args, policy):
             raise ValueError("Approval cancelled")
     task.pop("review", None)
     task.pop("blocked", None)
+    task.pop("review_hint", None)
     task.update(volume=args.volume, approver=os.getuid(), approved=now(), state="approved")
     task["approval"] = approval(state, task, policy)
 
@@ -440,6 +441,7 @@ def review_tasks(root, state, keys, policy, persist, provider=codex_provider):
         task = state["tasks"][key]
         task.pop("review", None)
         task["stage"] = "independent_review"
+        task.pop("review_hint", None)
     persist()
     try:
         records = reviews.review(root, candidates, settings, limits["stage_seconds"],
@@ -455,6 +457,11 @@ def review_tasks(root, state, keys, policy, persist, provider=codex_provider):
         log = root / ("review-" + session + ".log")
         if log.is_file():
             entry["usage"] = provider.token_usage(log)
+            if provider is codex_provider:
+                hint = provider.failure_hint(log)
+                for key in keys:
+                    if hint and not state["tasks"][key].get("review"):
+                        state["tasks"][key]["review_hint"] = hint
         for key in keys:
             state["tasks"][key].pop("stage", None)
         persist()

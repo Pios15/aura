@@ -76,3 +76,38 @@ def structured_review(root: Path, settings: dict, session: str, prompt: str,
         if answer.stat().st_size > min(limit, 1024 * 1024):
             raise ValueError("Oversized review")
         return json.loads(answer.read_bytes())
+
+
+def failure_hint(log: Path) -> Optional[str]:
+    """Map terminal diagnostics to private, advisory categories. Never drive retries."""
+    try:
+        with log.open("rb") as stream:
+            stream.seek(max(0, log.stat().st_size - 65536))
+            lines = stream.read(65536).splitlines()
+    except OSError:
+        return None
+    for line in reversed(lines):
+        try:
+            event = json.loads(line)
+        except (ValueError, RecursionError):
+            if not line.lower().startswith((b"error:", b"error ")):
+                continue
+            message = line.decode(errors="replace").lower()
+        else:
+            if not isinstance(event, dict) or event.get("type") not in ("error", "turn.failed"):
+                continue
+            error = event.get("error", event)
+            if not isinstance(error, dict) or not isinstance(error.get("message"), str):
+                continue
+            message = error["message"].lower()
+        if any(s in message for s in ("401 unauthorized", "refresh token", "token expired",
+                                     "authentication failed", "please log in", "not logged in")):
+            return "authentication"
+        if "model" in message and any(s in message for s in (
+                "not supported", "unsupported", "does not exist", "do not have access", "model_not_found")):
+            return "model_access"
+        if any(s in message for s in ("usage limit", "insufficient_quota", "quota exceeded")):
+            return "quota"
+        if "rate limit" in message or "429 too many requests" in message:
+            return "rate_limit"
+    return None

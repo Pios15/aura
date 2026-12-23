@@ -16,7 +16,7 @@ import time
 
 import autonomy
 
-from codex_provider import operator_command, token_usage
+from codex_provider import failure_hint, operator_command, token_usage
 from contracts import RESULT_VERSION
 from runtime import model_options, project_config, role_settings
 from runtime import bounded, claims, digest, image_id, local_docker, output, save
@@ -200,7 +200,8 @@ def execute(args):
                                       exit_code=error.args[0])
                         return 75
                 if code:
-                    report.update(status="operator_failed", stage="operator", exit_code=code)
+                    report.update(status="operator_failed", stage="operator", exit_code=code,
+                                  provider_hint=failure_hint(dest / "worker.log"))
                     raise ValueError(f"Worker exited with status {code}")
                 partial.rename(candidate)
                 if args.allow:

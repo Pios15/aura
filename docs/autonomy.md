@@ -107,6 +107,20 @@ identifiers and log paths. It still includes repository and task names,
 commit IDs and the PR URL. Treat it as project data. The lower-level
 `workflow.py status` command still prints private state.
 
+Each task's `operator_usage` counts all attempts. `repeat_usage` is the
+subset after the first attempt, including corrections. Both include
+cached input in reported tokens and count unmetered attempts separately.
+A shared Reviewer session counts once at epic level. These figures cannot
+establish the fraction of a provider allowance consumed.
+
+A failed provider call may add an `operator_hint` or `reviewer_hint`.
+AURA recognizes selected login, model access, quota and rate limit messages
+in the final 64 KiB of diagnostics. Hints can be wrong or missing. Check
+the relevant slot or host login with `aura doctor --full` and confirm
+model and allowance with the provider. A failed review retains its
+verified patch. Resume with a new grant to retry the review without
+repeating the Operator.
+
 Watch follows an autonomous session until its local lease ends. Add
 `--json` for one JSON object per changed snapshot. Stopping the observer
 does not interrupt work. The displayed countdown uses the host clock.
