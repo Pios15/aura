@@ -20,6 +20,7 @@ HELP = """AURA · run from the project root
   aura verify                Check the locked version and helper integrity
   aura doctor [--full] [--slot 1]  Check tools, Docker and optional login readiness
   aura update [VERSION]      Lock the latest main or a version tag
+  aura update --local SHA    Lock a reviewed local AURA commit without fetching
   aura rollback              Restore the previous lock
 
   aura do 'OBJECTIVE' --hours 4 --allow FILE [--simple] [--draft]
@@ -105,14 +106,21 @@ def main(args):
     local = state / "aura-projects" / digest(os.fsencode(PROJECT))
     previous = local / "previous.json"
     if action == "update":
-        version = args[1].removeprefix("v") if len(args) == 2 else None
-        if len(args) > 2 or (version and not re.fullmatch(r"\d+\.\d+\.\d+", version)):
-            raise ValueError("Usage: aura update [VERSION]")
-        ref = "refs/tags/v" + version if version else "refs/heads/main"
-        git("fetch", "--no-tags", REPOSITORY + ".git", ref)
-        new, _ = resolve("FETCH_HEAD")
-        if version and new["version"] != version:
-            raise ValueError("Version tag differs from plugin version")
+        if args[1:2] == ["--local"]:
+            if len(args) != 3 or not re.fullmatch("[0-9a-f]{40}", args[2]):
+                raise ValueError("Provide the full 40-character commit ID from the trusted AURA checkout")
+            new, _ = resolve(args[2])
+            if new["commit"] != args[2]:
+                raise ValueError("Expected the commit itself, not a tag object")
+        else:
+            version = args[1].removeprefix("v") if len(args) == 2 else None
+            if len(args) > 2 or (version is not None and not re.fullmatch(r"\d+\.\d+\.\d+", version)):
+                raise ValueError("Usage: aura update [VERSION | --local SHA]")
+            ref = "refs/tags/v" + version if version else "refs/heads/main"
+            git("fetch", "--no-tags", REPOSITORY + ".git", ref)
+            new, _ = resolve("FETCH_HEAD")
+            if version and new["version"] != version:
+                raise ValueError("Version tag differs from plugin version")
         if LOCK.exists():
             old = json.loads(LOCK.read_text())
             verified(old)
@@ -155,7 +163,7 @@ def main(args):
                     not trust.exists() or json.loads(trust.read_text()) != identity):
                 raise ValueError("Review the project adapter and run aura install in this trusted checkout.")
     if action in ("install", "verify", "update", "rollback"):
-        print(f"AURA {lock['version']} verified · policy API {API}")
+        print(f"AURA {lock['version']} verified · policy API {API} · commit {lock['commit'][:12]}")
         return
     with tempfile.TemporaryDirectory(prefix="aura-") as directory:
         for name, data in files.items():

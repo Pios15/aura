@@ -328,3 +328,26 @@ if test "$name" = final; then cat result extra > final; else echo "$name" > "$na
         self.assertNotEqual(self.aura(*args).returncode, 0)
         self.assertNotEqual(self.aura(*args, "--allow", "result", "--jobs", "3").returncode, 0)
         self.assertEqual(json.loads(self.aura("list", "--json").stdout)["epics"], [])
+
+    def test_local_update_is_exact_offline_and_reversible(self):
+        lock = self.repo / ".aura/aura.lock"
+        installed = self.aura("install")
+        self.assertEqual(installed.returncode, 0, installed.stderr)
+        original = lock.read_bytes()
+        self.assertIn(json.loads(original)["commit"][:12], installed.stdout)
+        helper = self.source / "skills/aura/commands.py"
+        helper.write_text(helper.read_text() + "\n# development revision\n")
+        subprocess.run(["git", "commit", "-qam", "test change"], check=True, env=self.env, cwd=self.source)
+        revision = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=self.source,
+                                           env=self.env, text=True).strip()
+        for ref in ("HEAD", revision[:12], "0" * 40, "--help"):
+            self.assertNotEqual(self.aura("update", "--local", ref).returncode, 0)
+            self.assertEqual(lock.read_bytes(), original)
+        updated = self.aura("update", "--local", revision)
+        self.assertEqual(updated.returncode, 0, updated.stderr)
+        self.assertIn(revision[:12], updated.stdout)
+        self.assertEqual(json.loads(lock.read_bytes())["commit"], revision)
+        self.assertEqual(self.aura("verify").returncode, 0)
+        self.assertEqual(self.aura("update", "--local", revision).returncode, 0)
+        self.assertEqual(self.aura("rollback").returncode, 0)
+        self.assertEqual(lock.read_bytes(), original)

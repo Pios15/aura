@@ -34,6 +34,30 @@ Use `aura update` for upstream main or `aura update 0.5.0` for a published
 version tag. Review and commit the new lock. `aura rollback` restores the
 previous local lock. The launcher itself follows its trusted checkout.
 
+To test an unreleased revision, use a disposable consumer checkout with
+a separate private state directory. Review the full commit from the
+trusted AURA checkout before executing its helpers. The launcher prints
+the locked commit prefix alongside the version so builds sharing a
+version number remain distinguishable.
+
+```sh
+export XDG_STATE_HOME="$(mktemp -d)"
+revision=$(git -C /path/to/aura rev-parse HEAD)
+aura update --local "$revision"
+# For a reviewed adapter, run aura install before verify.
+aura verify
+# Exercise the new lock here. Restore the prior lock if one existed.
+aura rollback
+```
+
+Local updates require the exact 40-character commit ID. They use the
+launcher checkout and do not request an upstream update. An unpublished
+commit may be unavailable to other contributors or CI. Avoid committing
+a development lock to a shared project. Rollback restores helper selection
+only. Keep the same state directory for the commands in this example.
+If the project uses an adapter, review it and run `aura install` in the
+temporary state directory before exercising the new lock.
+
 For epic 42, prepare plan.json and run each step when approved.
 
 ```sh
