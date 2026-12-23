@@ -3,6 +3,7 @@ from contextlib import contextmanager
 import fcntl
 import math
 import re
+from typing import Optional
 from pathlib import PurePosixPath
 import signal
 import time
@@ -48,9 +49,11 @@ def deadline(hours, cancellation=None):
 
 
 def validate_scope(paths):
-    if not paths:
+    if not isinstance(paths, list) or not paths:
         raise ValueError("Specify exact permitted file names with --allow")
     for path in paths:
+        if not isinstance(path, str) or not path.isprintable() or path.startswith("-"):
+            raise ValueError("Invalid permitted file name")
         parts = PurePosixPath(path.lower()).parts
         if (not parts or str(PurePosixPath(path)) != path or path.startswith("/")
                 or any(c in path for c in "\\*?[]\n\r\0")
@@ -62,6 +65,23 @@ def validate_scope(paths):
                        or part in ("ci", "gradle", "security", "auth", "infra", "adr", "decisions")
                        for part in parts)):
             raise ValueError(f"Protected or invalid autonomous path {path!r}")
+
+
+def session_paths(tasks: dict, requested: Optional[list[str]]) -> list[str]:
+    """Only derive a session boundary from a complete set of scoped approvals."""
+    scoped = set()
+    for task in tasks.values():
+        files = task.get("allowed_files")
+        if files is not None:
+            validate_scope(files)
+            scoped.update(files)
+        elif requested is None:
+            raise ValueError("Provide --allow or approve every assignment with exact files")
+    paths = sorted(scoped) if requested is None else requested
+    validate_scope(paths)
+    if not scoped.issubset(paths):
+        raise ValueError("Session excludes files in an assignment approval")
+    return paths
 
 
 def check_changes(raw, paths):

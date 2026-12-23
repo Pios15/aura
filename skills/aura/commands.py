@@ -85,7 +85,7 @@ def options(args, project):
         if project.get("adapter"):
             raise ValueError("This adapter has no autonomous execution contract")
         flags = ["--hours", str(args.hours), "--target", project["target"]]
-        for path in args.allow:
+        for path in args.allow or ():
             flags.extend(["--allow", path])
         if action == "auto":
             flags.extend(["--jobs", str(args.jobs)])
@@ -115,6 +115,8 @@ def options(args, project):
         flags = [args.task, "--volume", project["volume_prefix"] + str(args.slot)]
         if args.simple:
             flags.append("--simple")
+        for path in args.allow or ():
+            flags.extend(["--allow", path])
         if args.reuse:
             flags.append("--reuse")
         return flags
@@ -180,6 +182,7 @@ def parse(argv):
         if name == "approve":
             sub.add_argument("--slot", type=int, default=1)
             sub.add_argument("--simple", action="store_true")
+            sub.add_argument("--allow", action="append")
             sub.add_argument("--reuse", action="store_true")
         if name == "reject":
             sub.add_argument("reason")

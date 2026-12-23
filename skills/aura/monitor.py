@@ -67,6 +67,8 @@ def next_action(task, active, waiting):
         if verdict == "approved":
             return "wait" if active else "accept"
         return "wait" if active else "review"
+    if not active and task.get("grant_required"):
+        return "auto_with_correct_once" if task["grant_required"] == "correction" else "auto"
     return "wait" if active else "dispatch"
 
 

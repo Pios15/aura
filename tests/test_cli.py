@@ -45,6 +45,8 @@ class CliTests(Fixture):
     def test_operator_slot_and_confirmation(self):
         args = parse(["approve", "42", "docs", "--slot", "2"])
         self.assertEqual(options(args, self.project), ["docs", "--volume", "test-2"])
+        scoped = parse(["approve", "42", "docs", "--allow", "a", "--allow", "b"])
+        self.assertEqual(options(scoped, self.project)[-4:], ["--allow", "a", "--allow", "b"])
         run = self.root / "attempt"
         run.mkdir()
         candidate = run / "changes.patch"
@@ -210,7 +212,7 @@ esac
         self.assertNotEqual(self.aura("cancel", "77").returncode, 0)
         self.assertEqual(self.aura("recover", "77").returncode, 0)
         self.tool("fixture-review", original)
-        resume = self.aura("auto", "77", "--hours", "1", "--allow", "result")
+        resume = self.aura("auto", "77", "--hours", "1")
         self.assertEqual(resume.returncode, 0, resume.stderr)
         latest = json.loads(self.aura("status", "77", "--json").stdout)
         self.assertEqual(latest["session"]["status"], "completed")

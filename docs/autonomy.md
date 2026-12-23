@@ -41,6 +41,24 @@ blocked or expired. Keep the host awake and the process running. Use
 blockers. Use Ctrl-C to interrupt. Inspect state and remote effects before
 authorizing a new invocation.
 
+For separate file boundaries on a two-task plan, approve each task once.
+
+```sh
+aura approve 43 parser --slot 1 --allow src/parser.py
+aura approve 43 tests --slot 2 --allow tests/test_parser.py
+aura auto 43 --hours 4 --jobs 2 --shared-review
+```
+
+Repeat `--allow` for additional files. Each assignment's list is bound to
+its approval and applies to guided runs and corrections too. The list
+limits the patch, not read access to the snapshot. When every assignment
+has a scoped approval, `auto` can derive the session list from their union.
+An explicit session list must cover all approved lists and cannot expand
+a scoped assignment. Unscoped assignments share the explicit session list.
+A pending launch from `do` needs a fresh session after interruption.
+A pending automatic correction also requires `--correct-once` and counts
+against the new session's correction limit.
+
 - AURA defaults to one assignment at a time. For an approved parallel plan
   add `--jobs 2` to `auto`. This cannot exceed the plan's pinned concurrency.
   Only ready assignments with distinct login volumes can run together.

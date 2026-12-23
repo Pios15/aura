@@ -23,14 +23,14 @@ HELP = """AURA · run from the project root
   aura rollback              Restore the previous lock
 
   aura do 'OBJECTIVE' --hours 4 --allow FILE [--simple] [--draft]
-  aura auto 42 --hours 4 --allow FILE [--jobs 2 --shared-review]
+  aura auto 42 --hours 4 [--allow FILE] [--jobs 2 --shared-review]
                              [--correct-once] [--draft]
                              Run approved work under the default policy
 
   aura preview 42            Preview assignments from plan.json
   aura create-issues 42      Create the reviewed GitHub issues
   aura plan 42               Plan assignments (optional --tokens 500000)
-  aura approve 42 TASK       Approve execution [--simple] [--slot 2] [--reuse]
+  aura approve 42 TASK       Approve execution [--allow FILE] [--simple] [--slot 2] [--reuse]
   aura run 42                Run approved assignments
   aura list [--json]         List current epics for this project
   aura status 42 [--json]    Show assignment progress

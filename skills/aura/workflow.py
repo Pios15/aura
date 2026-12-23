@@ -160,6 +160,8 @@ def task_bytes(task):
     text = task["title"] + "\n\n" + task["body"]
     if task.get("reason"):
         text += "\n\nReview feedback\n\n" + task["reason"]
+    if "allowed_files" in task:
+        text += "\n\nOnly change these files: " + json.dumps(task["allowed_files"])
     return (text + "\n").encode()
 
 
@@ -175,6 +177,10 @@ def approval(state, task, policy=DEFAULT):
         fields.append([task.get("worker"), task.get("reuse")])
     if state.get("schema_version") == STATE_VERSION:
         fields.extend([STATE_VERSION, task["id"], state["target"], state["reviewer"], state["dispatch"]])
+    if "allowed_files" in task:
+        fields.append({"allowed_files": task["allowed_files"]})
+    if "grant_required" in task:
+        fields.append({"grant_required": task["grant_required"]})
     return sha(fields)
 
 
@@ -215,6 +221,15 @@ def approve_task(root, state, task, args, policy):
     if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.-]+", args.volume):
         raise ValueError("Invalid login volume")
     current(task, state, policy)
+    if getattr(args, "allow", None):
+        autonomy.validate_scope(args.allow)
+        files = sorted(set(args.allow))
+        if args.reuse and files != task.get("allowed_files"):
+            raise ValueError("Changing permitted files requires a fresh attempt without --reuse")
+        task["allowed_files"] = files
+    task.pop("grant_required", None)
+    if getattr(args, "grant_required", None):
+        task["grant_required"] = args.grant_required
     task.pop("worker", None)
     task.pop("reuse", None)
     if args.simple:
@@ -335,6 +350,15 @@ def dispatch(root, state, jobs, retries, save_state, lease, policy=DEFAULT, *, o
             continue
         if task["approval"] != approval(state, task, policy):
             raise ValueError(f"Stale approval for {key}")
+        if task.get("grant_required") and not grant:
+            raise ValueError(f"{key} requires a new auto session")
+        if grant and "reuse" in task:
+            seed = task["reuse"]
+            patch = (root / seed["run"] / "changes.patch").read_bytes()
+            if digest(patch) != seed["sha256"] or seed["base"] != state["head"]:
+                raise ValueError("Reference patch or base changed")
+            check_scope(root / "objects.git", seed["base"], apply_tree(root, seed["base"], patch),
+                        task.get("allowed_files", grant["paths"]))
         queue.append((key, task))
         volumes.add(task["volume"])
     failed = False
@@ -354,8 +378,8 @@ def dispatch(root, state, jobs, retries, save_state, lease, policy=DEFAULT, *, o
                          "--auth-volume", task["volume"], "--output", root / destination, task=task)
             if grant:
                 cmd.extend(["--until", str(until), "--isolated-codex"])
-                for path in grant["paths"]:
-                    cmd.extend(["--allow", path])
+            for path in task.get("allowed_files", grant["paths"] if grant else ()):
+                cmd.extend(["--allow", path])
             work.append((key, task, cmd))
         save_state()
         if reservations:
@@ -466,6 +490,8 @@ def integrate(root, state, key, task, approved_hash, policy=DEFAULT, *, grant=No
     policy.validate_candidate(root, state, key, task, patch, approved_hash)
     repo = root / "objects.git"
     tree = apply_tree(root, state["head"], patch)
+    if "allowed_files" in task:
+        check_scope(repo, state["head"], tree, task["allowed_files"])
     if grant:
         check_scope(repo, state["head"], tree, grant["paths"])
     head = git(repo, "-c", "user.name=AURA", "-c", "user.email=aura@localhost",
@@ -529,6 +555,8 @@ def validate_integration(root, state, policy):
         info = git(root / "objects.git", "show", "-s", "--format=%T %P", head).decode().split()
         if len(info) != 2 or info[0] != apply_tree(root, info[1], patch):
             raise ValueError("Integrated tree differs from the reviewed patch")
+        if "allowed_files" in task:
+            check_scope(root / "objects.git", info[1], head, task["allowed_files"])
         head = info[1]
     if head != state["base"]:
         raise ValueError("Integration history does not start at the pinned base")
@@ -538,6 +566,11 @@ def autonomous(root, state, args, policy, persist, lease, until, session):
     if state["target"] != args.target:
         raise ValueError("Configured target differs from planned target")
     tasks = state["tasks"]
+    paths = autonomy.session_paths(tasks, args.allow)
+    if args.allow is None:
+        for key, task in tasks.items():
+            if task.get("approval") != approval(state, task, policy):
+                raise ValueError(f"Stale approval for {key}")
     if not 1 <= args.jobs <= state.get("dispatch", DISPATCH_DEFAULTS)["jobs"]:
         raise ValueError("Choose positive concurrency within the plan's pinned jobs limit")
     if args.shared_review and args.jobs < 2:
@@ -545,7 +578,7 @@ def autonomous(root, state, args, policy, persist, lease, until, session):
     expires = datetime.now(timezone.utc) + timedelta(seconds=until - time.monotonic())
     grant = dict(id=session, jobs=args.jobs, shared_review=args.shared_review, uid=os.getuid(), started=now(), hours=args.hours, expires=expires.isoformat(),
                  github=state["github"], target=state["target"], epic=state["epic"],
-                 paths=args.allow, draft=args.draft, correct_once=args.correct_once, base=state["base"], head=state["head"],
+                 paths=paths, draft=args.draft, correct_once=args.correct_once, base=state["base"], head=state["head"],
                  approvals={key: t["approval"] for key, t in tasks.items() if "approval" in t})
     with autonomy.session_lease(root, session):
         state.setdefault("grants", []).append(grant)
@@ -581,7 +614,7 @@ def prepare_correction(root, state, key, policy, grant):
     # Prepare on a copy so a veto leaves the prior review intact.
     revised = dict(task, state="rejected", reason=record["findings"])
     options = argparse.Namespace(volume=task["volume"], simple="worker" in task,
-                                 reuse=True, interactive=False, id=key)
+                                 reuse=True, interactive=False, id=key, grant_required="correction")
     approve_task(root, state, revised, options, policy)
     task.update(revised)
     task.pop("review", None)
@@ -632,8 +665,15 @@ def execute_grant(root, state, args, policy, persist, lease, until, grant):
                 if task["state"] == "running":
                     recover_task(root, state, task, policy)
                     persist()
+                if task["state"] == "review":
+                    ref, patch = approved_candidate(root, state, task, policy)
+                    check_scope(repo, ref.base, apply_tree(root, ref.base, patch), grant["paths"])
                 if task["state"] == "approved":
                     current(task, state, policy)
+                    if task.get("grant_required") == "correction":
+                        if not grant["correct_once"]:
+                            raise ValueError("Pending correction requires --correct-once")
+                        grant.setdefault("corrections", {})[key] = task["approval"]
                     pending.append(key)
             except failures as error:
                 park([key], error)
@@ -644,7 +684,7 @@ def execute_grant(root, state, args, policy, persist, lease, until, grant):
         # integration in this wave. Repeated corrections are never implicit.
         for key in wave:
             task = tasks[key]
-            if (args.correct_once and not task.get("blocked")
+            if (args.correct_once and key not in grant.get("corrections", {}) and not task.get("blocked")
                     and task.get("review", {}).get("verdict") == "changes_requested"):
                 try:
                     prepare_correction(root, state, key, policy, grant)
@@ -682,8 +722,8 @@ def execute_grant(root, state, args, policy, persist, lease, until, grant):
         raise ValueError("Some assignments need attention. Publication withheld.")
     if args.draft:
         for task in tasks.values():
-            check_scope(repo, task["commit"] + "^", task["commit"], args.allow)
-        check_scope(repo, state["base"], state["head"], args.allow)
+            check_scope(repo, task["commit"] + "^", task["commit"], grant["paths"])
+        check_scope(repo, state["base"], state["head"], grant["paths"])
         publish(root, state, state["head"], policy, draft=True, grant=grant)
     grant["completed"] = now()
     persist()
@@ -701,11 +741,11 @@ def start_objective(root, args, policy):
     plan = argparse.Namespace(**vars(args), repo=Path.cwd(), base="refs/heads/" + args.target,
                               model=None, reasoning_effort=None, from_issues=False)
     task = dict(id="objective", title=title,
-                scope=args.objective + "\nOnly change these files: " + json.dumps(args.allow),
+                scope=args.objective,
                 acceptance="Meet the objective within scope. Leave sensitive decisions to humans.",
                 verification="Pass the pinned project verifier and preserve regression coverage.")
     options = argparse.Namespace(id="objective", simple=args.simple, volume=args.volume,
-                                 reuse=False, interactive=False)
+                                 reuse=False, interactive=False, allow=args.allow, grant_required="objective")
     initialize(plan, root, policy, objective=task, authorization=options)
 
 
@@ -730,10 +770,10 @@ def main(policy=DEFAULT, argv=None):
             if args.action in ("auto", "do"):
                 if policy is not DEFAULT:
                     raise ValueError("Custom policy requires an explicit autonomy integration")
-                autonomy.validate_scope(args.allow)
                 session = uuid.uuid4().hex
                 with autonomy.deadline(args.hours, autonomy.cancel_path(root, session)) as until:
                     if args.action == "do":
+                        autonomy.validate_scope(args.allow)
                         start_objective(root, args, policy)
                         print(f"Local epic {args.epic} · aura watch {args.epic}", flush=True)
                     state = load_state(path, args.github, args.epic)

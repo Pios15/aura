@@ -8,7 +8,7 @@ from runtime import model_options
 
 def grant_options(auto, action):
     auto.add_argument("--hours", type=float, required=True)
-    auto.add_argument("--allow", action="append", required=True)
+    auto.add_argument("--allow", action="append", required=action == "do")
     auto.add_argument("--correct-once", action="store_true")
     auto.add_argument("--draft", action="store_true")
     if action == "auto":
@@ -49,6 +49,7 @@ def parse(argv=None):
     subs.add_parser("archive", help="Move this epic aside and allow planning a new revision")
     approve = subs.add_parser("approve")
     approve.add_argument("id")
+    approve.add_argument("--allow", action="append")
     approve.add_argument("--simple", action="store_true")
     approve.add_argument("--reuse", action="store_true")
     approve.add_argument("--interactive", action="store_true")

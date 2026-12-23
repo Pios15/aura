@@ -287,6 +287,7 @@ echo '{"type":"turn.completed","usage":{"input_tokens":10,"cached_input_tokens":
     def test_auto_denies_out_of_scope_and_invalid_grants(self):
         self.efficiency_plan()
         self.flow("approve", "docs", "--volume", "test")
+        self.flow("auto", "--target", "main", "--hours", 1, ok=False)
         for hours, path in (("nan", "result"), ("0", "result"), ("1", ".aura/verify.sh")):
             self.flow("auto", "--target", "main", "--hours", hours, "--allow", path, ok=False)
         self.assertFalse(self.status()["tasks"]["docs"]["runs"])
@@ -296,15 +297,46 @@ echo '{"type":"turn.completed","usage":{"input_tokens":10,"cached_input_tokens":
         self.assertIn("outside", state["tasks"]["docs"]["blocked"])
         self.assertFalse(state["tasks"]["docs"].get("reviews"))
 
-    def test_auto_correction_bounded_and_reviewed_again(self):
+    def test_resume_checks_scope_before_review_or_reuse(self):
         self.efficiency_plan()
         self.flow("approve", "docs", "--volume", "test")
+        self.flow("dispatch")
+        flags = ("auto", "--target", "main", "--hours", 1, "--allow", "other", "--correct-once")
+        self.flow(*flags, ok=False)
+        self.assertFalse(self.status().get("review_sessions"))
+        self.flow("reject", "docs", "--reason", "fix")
+        self.flow("approve", "docs", "--volume", "test", "--reuse")
+        self.flow(*flags, ok=False)
+        self.assertEqual(len(self.status()["tasks"]["docs"]["runs"]), 1)
+
+    def test_pending_correction_needs_a_new_grant_and_counts_once(self):
+        from workflow import DEFAULT, prepare_correction
+        root = self.efficiency_plan()
+        self.flow("approve", "docs", "--volume", "test", "--allow", "result")
+        self.flow("dispatch")
+        self.env["VERDICT_docs"] = "changes_requested"
+        self.flow("review", "docs", ok=False)
+        path = root / "state.json"
+        state = json.loads(path.read_bytes())
+        prepare_correction(root, state, "docs", DEFAULT, {})
+        path.write_text(json.dumps(state))
+        self.flow("dispatch", ok=False)
+        self.flow("auto", "--target", "main", "--hours", 1, ok=False)
+        self.assertEqual(len(self.status()["tasks"]["docs"]["runs"]), 1)
+        self.flow("auto", "--target", "main", "--hours", 1, "--correct-once", ok=False)
+        self.assertEqual(len(self.status()["tasks"]["docs"]["runs"]), 2)
+
+    def test_auto_correction_bounded_and_reviewed_again(self):
+        self.efficiency_plan()
+        self.flow("approve", "docs", "--volume", "test", "--allow", "result")
         self.env["VERDICT_docs"] = "changes_requested"
         self.flow("auto", "--target", "main", "--hours", 1, "--allow", "result",
                   "--correct-once", ok=False)
         task = self.status()["tasks"]["docs"]
         self.assertEqual(len(task["runs"]), 2)
         self.assertEqual(len(task["reviews"]), 2)
+        self.assertEqual(task["allowed_files"], ["result"])
+        self.assertEqual(task["grant_required"], "correction")
         self.assertEqual(self.status()["reviewer_usage"]["tokens"], 46)
         self.assertEqual(task["state"], "review")
         self.assertIn("Fixture review", (self.root / "prompt").read_text())
@@ -410,9 +442,9 @@ fi
         subprocess.run(["git", "commit", "-qam", "independent verifier"], check=True, env=self.env, cwd=self.repo)
         self.flow("plan", "--plan", plan, "--image", "fixture", "--target", "main")
         for key in ("left", "right", "final"):
-            self.flow("approve", key, "--volume", key + "-vol")
-        flags = ("auto", "--target", "main", "--hours", "1", "--allow", "result",
-                 "--allow", "right", "--allow", "final", "--shared-review")
+            self.flow("approve", key, "--volume", key + "-vol", "--allow", "result" if key == "left" else key)
+        flags = ("auto", "--target", "main", "--hours", "1", "--shared-review")
+        self.flow(*flags, "--jobs", "2", "--allow", "result", ok=False)
         self.flow(*flags, "--jobs", "3", ok=False)
         self.assertFalse((self.root / "left.started").exists())
         self.flow(*flags, "--jobs", "2")
@@ -425,3 +457,42 @@ fi
         self.assertEqual(final["commit"], state["head"])
         self.assertEqual(state["usage"]["attempts"], 3)
         self.assertEqual(state["reviewer_usage"]["sessions"], 2)
+
+
+    def test_parallel_sibling_scope_is_enforced_before_verification(self):
+        from pathlib import Path
+        plan = self.root / "plan.json"
+        task = dict(id="left", title="left", scope="test", acceptance="test", verification="test")
+        plan.write_text(json.dumps([task, dict(task, id="right", title="right")]))
+        (self.repo / ".aura/config.json").write_text(json.dumps({"dispatch": {"jobs": 2}}))
+        self.tool("codex", '#!/bin/sh\ncat >/dev/null\necho sibling > result\n')
+        root = Path(self.flow("plan", "--plan", plan, "--image", "fixture", "--target", "main"))
+        self.flow("approve", "left", "--volume", "first", "--allow", "left")
+        self.flow("approve", "right", "--volume", "second", "--allow", "result")
+        self.flow("auto", "--target", "main", "--hours", 1, "--jobs", 2, "--shared-review", ok=False)
+        state = self.status()
+        left, right = state["tasks"].values()
+        run = root / left["runs"][0]
+        self.assertEqual(json.loads((run / "result.json").read_bytes())["status"], "scope_blocked")
+        self.assertFalse((run / "verify.log").exists())
+        self.assertFalse(left.get("review"))
+        self.assertEqual(right["state"], "integrated")
+        self.assertEqual(state["grants"][-1]["paths"], ["left", "result"])
+
+    def test_file_boundaries_survive_guided_dispatch_and_detect_edits(self):
+        root = self.efficiency_plan()
+        args = ("approve", "docs", "--volume", "test")
+        self.flow(*args, "--allow", "LICENSE", ok=False)
+        self.flow(*args, "--allow", "other")
+        original = (root / "state.json").read_bytes()
+        state = json.loads(original)
+        state["tasks"]["docs"]["allowed_files"].append("result")
+        (root / "state.json").write_text(json.dumps(state))
+        self.flow("dispatch", ok=False)
+        self.flow("auto", "--target", "main", "--hours", 1, ok=False)
+        self.assertFalse((self.root / "prompt").exists())
+        (root / "state.json").write_bytes(original)
+        self.flow("dispatch", ok=False)
+        task = self.status()["tasks"]["docs"]
+        self.assertEqual(task["state"], "failed")
+        self.assertIn('Only change these files: ["other"]', (self.root / "prompt").read_text())
