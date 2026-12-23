@@ -367,3 +367,16 @@ echo '{"type":"turn.completed","usage":{"input_tokens":10,"cached_input_tokens":
         report.write_bytes(report.read_bytes() + b"\n")
         with self.assertRaisesRegex(ValueError, "evidence changed"):
             validate_integration(root, state, DEFAULT)
+
+    def test_new_approval_binds_target_dispatch_and_reviewer(self):
+        root = self.efficiency_plan()
+        self.flow("approve", "docs", "--volume", "test")
+        path = root / "state.json"
+        original = path.read_bytes()
+        for change in (dict(target="other"), dict(dispatch={"jobs": 1, "retries": 3}),
+                       dict(reviewer={"model": "other", "reasoning_effort": "low"})):
+            state = json.loads(original)
+            state.update(change)
+            path.write_text(json.dumps(state))
+            self.flow("dispatch", ok=False)
+            self.assertFalse(self.status()["tasks"]["docs"]["runs"])

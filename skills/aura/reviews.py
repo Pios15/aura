@@ -4,6 +4,7 @@ import hashlib
 import json
 from typing import Optional
 
+from contracts import read_result
 from runtime import digest
 
 
@@ -36,7 +37,7 @@ def candidate(root, state, task, assignment):
     name = task["runs"][-1]
     run = root / name
     raw = (run / "result.json").read_bytes()
-    result = json.loads(raw)
+    result = read_result(raw)
     patch = (run / "changes.patch").read_bytes()
     expected = dict(status="passed", requested_worker=task.get("worker", state.get("worker")),
                     reference_sha256=task.get("reuse", {}).get("sha256"), image=state["image"],

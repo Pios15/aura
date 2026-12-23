@@ -12,6 +12,7 @@ import monitor
 import issues
 import preflight
 import workflow
+from contracts import load_state
 from runtime import digest, image_id, local_docker, project_config, state_dir
 
 ISSUE_ACTIONS = {"preview-issues": [], "publish-issues": ["--publish"], "reconcile-issues": []}
@@ -114,7 +115,7 @@ def options(args, project):
             except KeyboardInterrupt:
                 pass  # The observer never owns or cancels an execution.
             return None
-        state = json.loads((root / "state.json").read_bytes())
+        state = load_state(root / "state.json", project["github"].lower(), args.epic)
         if action == "cancel":
             autonomy.cancel(root, state)
             return None

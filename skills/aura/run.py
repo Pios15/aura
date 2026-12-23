@@ -17,6 +17,7 @@ import time
 import autonomy
 
 from codex_provider import operator_command, token_usage
+from contracts import RESULT_VERSION
 from runtime import model_options, project_config, role_settings
 from runtime import bounded, claims, digest, image_id, local_docker, output, save
 
@@ -149,7 +150,7 @@ def execute(args):
     with claims(*keys), tempfile.TemporaryFile() as pack, tempfile.TemporaryFile() as revisions:
         dest.mkdir(mode=0o700)
         (dest / "base.txt").write_text(base + "\n")
-        report = dict(base=base, tree=tree, policy_base=policy, verifier_sha256=digest(verifier),
+        report = dict(schema_version=RESULT_VERSION, base=base, tree=tree, policy_base=policy, verifier_sha256=digest(verifier),
                       image=image, requested_worker=settings, input_sha256=digest(data), operator=os.getuid(), status="running")
         save(dest / "result.json", report)
         try:

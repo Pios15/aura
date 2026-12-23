@@ -414,6 +414,20 @@ usage count as unmetered. Older evidence may contain no session counts.
 Operator thresholds retain their existing meaning. They exclude Reviewer
 and interactive sessions. No reported count measures remaining Codex quota.
 
+## Version and upgrade boundaries
+
+New durable plans and runner reports record `schema_version: 1`. The
+policy API, workflow schema, runner schema and status summary have separate
+version contracts. Unversioned state retains its original execution approval
+format. New plans additionally bind target, Reviewer settings, dispatch
+defaults and task identity. Unsupported workflow versions refuse normal
+mutation. A newer runner manifest cannot be accepted by this workflow.
+
+Back up the private state directory before switching locks. Test an upgrade
+in a disposable checkout with its own private state. Finish or archive
+work before a downgrade. Older helpers cannot enforce review or understand
+new reservations. Lock rollback restores helper selection only.
+
 ## Recover accounting after an interruption
 
 Before starting an Operator, the durable workflow records a reservation

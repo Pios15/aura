@@ -70,6 +70,9 @@ Path(sys.argv[sys.argv.index("--output-last-message")+1]).write_text(json.dumps(
         self.tool("codex", "#!/bin/sh\ncat >/dev/null\ntouch result\n")
         self.env = dict(os.environ, PATH=str(self.bin) + ":" + os.environ["PATH"],
                         HOME=str(self.root), TMPDIR=str(self.root), GIT_CONFIG_NOSYSTEM="1",
+                        GIT_AUTHOR_DATE="2026-01-01T00:00:00Z", GIT_COMMITTER_DATE="2026-01-01T00:00:00Z",
+                        GIT_AUTHOR_NAME="Test", GIT_COMMITTER_NAME="Test",
+                        GIT_AUTHOR_EMAIL="test@localhost", GIT_COMMITTER_EMAIL="test@localhost",
                         XDG_STATE_HOME=str(self.root / "state"), PYTHONDONTWRITEBYTECODE="1")
         self.env.pop("DOCKER_CONTEXT", None)
         self.env.pop("DOCKER_HOST", None)

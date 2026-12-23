@@ -1,0 +1,55 @@
+{
+  "github": "owner/project",
+  "epic": 8,
+  "target": "main",
+  "base": "1de7e61e066c621319ffa208bb977ab9e11377c8",
+  "head": "1de7e61e066c621319ffa208bb977ab9e11377c8",
+  "image": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "worker": {
+    "model": "gpt-6.2-sol",
+    "reasoning_effort": "medium"
+  },
+  "simple_operator": {
+    "model": "gpt-6.1-sol",
+    "reasoning_effort": "low"
+  },
+  "dispatch": {
+    "jobs": 2,
+    "retries": 0
+  },
+  "policy": "default",
+  "limits": {
+    "stage_seconds": 3600,
+    "max_bytes": 134217728,
+    "attempts_per_task": 0,
+    "attempts_per_epic": 0,
+    "attempts_per_day": 0,
+    "tokens_per_epic": 0,
+    "tokens_per_day": 0,
+    "attempt_cost_cents": 0,
+    "epic_budget_cents": 0,
+    "daily_budget_cents": 0
+  },
+  "operator_flags": [],
+  "tasks": {
+    "demo": {
+      "title": "Create result",
+      "body": "Epic: #8\n\n## Scope\n\nCreate result\n\n## Acceptance\n\nResult exists\n\n## Verification\n\nRun fixture checks\n\n<!-- aura:8/demo -->",
+      "issue": null,
+      "revision": null,
+      "depends": [],
+      "state": "approved",
+      "runs": [],
+      "worker": {
+        "model": "gpt-6.1-sol",
+        "reasoning_effort": "low"
+      },
+      "volume": "demo-vol",
+      "approver": 1000,
+      "approved": "2026-01-01T00:00:00+00:00",
+      "approval": "c14284bb381e6ac570a6d770cef2dacd3499cc038716debf5c63236c4237f685"
+    }
+  },
+  "created": "2026-01-01T00:00:00+00:00",
+  "plan_approver": 1000
+}
