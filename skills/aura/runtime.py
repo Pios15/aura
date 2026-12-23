@@ -7,6 +7,7 @@ import json
 import os
 import re
 import selectors
+import signal
 import subprocess
 import tempfile
 import time
@@ -14,6 +15,14 @@ import time
 
 def digest(data):
     return hashlib.sha256(data).hexdigest()
+
+
+def file_digest(path: Path) -> str:
+    entry = hashlib.sha256()
+    with path.open("rb") as stream:
+        for chunk in iter(lambda: stream.read(65536), b""):
+            entry.update(chunk)
+    return entry.hexdigest()
 
 
 def state_dir():
@@ -83,7 +92,7 @@ def bounded(cmd, source, stdout, stderr, timeout, limit):
     deadline = time.monotonic() + timeout
     total = 0
     with subprocess.Popen(cmd, stdin=source, stdout=subprocess.PIPE,
-                          stderr=subprocess.PIPE) as proc:
+                          stderr=subprocess.PIPE, start_new_session=True) as proc:
         try:
             with selectors.DefaultSelector() as selector:
                 selector.register(proc.stdout, selectors.EVENT_READ, stdout)
@@ -102,9 +111,15 @@ def bounded(cmd, source, stdout, stderr, timeout, limit):
                             raise ValueError("Stage exceeded its output byte limit")
                         key.data.write(chunk)
             return proc.wait(timeout=max(0, deadline - time.monotonic()))
-        finally:
-            if proc.poll() is None:
-                proc.kill()
+        except BaseException:
+            # A CLI wrapper may leave its real worker holding the pipes.
+            # Only signal the session created for this invocation.
+            try:
+                if proc.returncode is None:
+                    os.killpg(proc.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            raise
 
 
 EFFORTS = ("low", "medium", "high", "xhigh", "max", "ultra")
@@ -138,6 +153,7 @@ def project_config(repo):
         "operator": {"model": "gpt-6.2-sol", "reasoning_effort": "medium"},
         "reviewer": {"model": "gpt-6.3-astra", "reasoning_effort": "high"},
         "dispatch": DISPATCH_DEFAULTS.copy(),
+        "verification": {"network": "default"},
         "limits": LIMIT_DEFAULTS.copy(),
     }
     try:
@@ -161,6 +177,8 @@ def project_config(repo):
         value = config["dispatch"][key]
         if type(value) is not int or not minimum <= value <= maximum:
             raise ValueError(f"dispatch.{key} must be an integer from {minimum} to {maximum}")
+    if config["verification"]["network"] not in ("default", "none"):
+        raise ValueError("verification.network must be default or none")
     limits = config["limits"]
     for key, value in limits.items():
         minimum = 1 if key in ("stage_seconds", "max_bytes") else 0
@@ -188,7 +206,6 @@ def worker_flags(settings):
 
 
 def codex_flags(settings):
-    if settings is None:
-        return []
-    return ["--model", settings["model"], "-c",
-            "model_reasoning_effort=" + json.dumps(settings["reasoning_effort"])]
+    """Compatibility entry point for API 1 adapters."""
+    from codex_provider import codex_flags as flags
+    return flags(settings)

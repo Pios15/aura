@@ -14,7 +14,7 @@ a design decision, bring it back to the Coordinator before implementation.
 
 When setting up a repository, inspect its version files, lockfiles, CI, existing container setup and repository instructions. Configure a project-specific worker image and verification script using the checked-in requirements. Prefer the existing build wrapper and CI commands. Include local build and smoke-test commands. Ask about missing requirements only when they materially affect the setup.
 
-Copy all six Python helpers together from this skill directory into `.aura/` in the project. For a new project, copy `config.example.json` to `.aura/config.json` if absent. Preserve existing project settings on upgrades. Create `.aura/Dockerfile` and `.aura/verify.sh`. The image must provide Git, GNU timeout, tar, Python 3.9+, a pinned Codex CLI, the project's build tools, and a non-root user with UID 1000 and a writable home. The host pins the original verifier. Its script runs with the patched project root as the working directory. Use paths relative to that directory. The configuration needs to be committed so the runner can export it from the selected base revision.
+Copy all Python helpers together from this skill directory into `.aura/` in the project. For a new project, copy `config.example.json` to `.aura/config.json` if absent. Preserve existing project settings on upgrades. Create `.aura/Dockerfile` and `.aura/verify.sh`. The image must provide Git, GNU timeout, tar, Python 3.9+, a pinned Codex CLI, the project's build tools, and a non-root user with UID 1000 and a writable home. The host pins the original verifier. Its script runs with the patched project root as the working directory. Use paths relative to that directory. The configuration needs to be committed so the runner can export it from the selected base revision.
 
 When coordinating, turn an approved objective into bounded assignments with acceptance criteria, dependencies and verification requirements. Track assignments against the exact base SHA. Dispatch only approved assignments, sequence dependencies, and review both the changes and verification results before declaring the objective complete. Keep issue creation, execution approval and publication separate. Use GitHub only where the session has authorized access.
 
@@ -46,19 +46,19 @@ offline. After issue creation is authorized, repeat with `--publish`. Use a
 single publisher per epic. Rerunning reconciles existing issue bodies and
 stops on edits. Each new issue references the epic in its body.
 
-Use workflow.py for durable coordination. Run plan with the reviewed plan,
+In guided mode use workflow.py for durable coordination. Run plan with the reviewed plan,
 base, target and trusted image, and --from-issues for a GitHub-backed epic.
 Record human execution approval with approve for each assignment. Dispatch
 eligible tasks, send private output directories to a fresh Reviewer, and
 accept the exact reviewed patch hash only after human approval. A combined
 check precedes each integration. Dispatch again for the next wave. Use
 publish with the explicitly approved integrated head. An edited GitHub issue
-or moved target requires a new plan. See the repository README for recovery.
+or moved target requires a new plan. See docs/autonomy.md for recovery.
 Use trusted installed helpers when reviewing changes to the project's .aura files.
 
 Use the project’s trusted policy launcher when provided. Review configured limits before planning. Report blocked budgets and missing usage to the owner.
 
-For projects with .aura/project.json, prefer the installed aura command. Use aura help, aura verify and aura doctor. Show users the short commands. Leave interactive patch acceptance and publication to the reviewer.
+For projects with .aura/project.json, prefer the installed aura command. Use aura help, aura verify and aura doctor. For unattended work check the intended slots with aura doctor --full when supported by the locked version. Report unresolved account and model access separately. Show users the short commands. Leave interactive patch acceptance and publication to the reviewer.
 
 
 For economical execution, choose `--simple` at approval for straightforward
@@ -68,3 +68,9 @@ for a tighter Operator threshold. Before asking for retry approval, show
 Offer `--reuse` for focused revisions on the same base. Group small related
 candidates using `aura review EPIC TASK OTHER` when they share a base.
 Keep verdicts, patch approvals and combined checks separate for each task.
+
+Use the durable review command before acceptance. A standalone interactive
+review has no authority to integrate a candidate. Only use do or auto when
+the user has authorized the objective, exact paths, duration and applicable
+actions. Correction and draft publication each need their own permission.
+Respect adapter restrictions. Leave merges to the repository owner.

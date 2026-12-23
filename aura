@@ -18,19 +18,34 @@ HELP = """AURA · run from the project root
 
   aura install               Prepare the locked project on this host
   aura verify                Check the locked version and helper integrity
-  aura doctor                Check tools and rootless Docker
+  aura doctor [--full] [--slot 1]  Check tools, Docker and optional login readiness
   aura update [VERSION]      Lock the latest main or a version tag
+  aura update --local SHA    Lock a reviewed local AURA commit without fetching
   aura rollback              Restore the previous lock
+
+  aura do 'OBJECTIVE' --hours 4 --allow FILE [--simple] [--draft]
+  aura auto --plan FILE --hours 4 --allow FILE [--jobs 2 --shared-review]
+                             Start a reviewed local plan without issues
+  aura auto 42 --hours 4 [--allow FILE] [--jobs 2 --shared-review]
+                             [--session-tokens N] [--correct-once] [--draft]
+                             Run approved work under a compatible policy
 
   aura preview 42            Preview assignments from plan.json
   aura create-issues 42      Create the reviewed GitHub issues
   aura plan 42               Plan assignments (optional --tokens 500000)
-  aura approve 42 TASK       Approve execution [--simple] [--slot 2] [--reuse]
+  aura approve 42 TASK       Approve execution [--allow FILE] [--simple] [--slot 2] [--reuse]
   aura run 42                Run approved assignments
-  aura status 42             Show assignment progress
+  aura list [--json]         List current epics for this project
+  aura status 42 [--json]    Show assignment progress
+  aura evidence 42           Check integrated history and print a JSON receipt
+  aura watch 42 [--json]     Follow an active autonomous session
+  aura cancel 42             Request cancellation of the current grant
+  aura recover 42            Reconcile interrupted tasks without launching workers
+  aura reverify 42 TASK      Recheck a failed patch once without an Operator
   aura review 42 TASK...     Review related candidates together
   aura accept 42 TASK        Inspect and confirm the candidate
   aura publish 42            Inspect and confirm the PR
+  aura reconcile-pr 42 --confirm-absent  Resolve uncertain creation after inspection
   aura reject 42 TASK REASON
   aura archive 42
   aura coordinator 'PROMPT'
@@ -84,7 +99,7 @@ def main(args):
         print(HELP)
         return
     action = args[0]
-    if action in ("install", "verify", "doctor", "rollback") and len(args) != 1:
+    if action in ("install", "verify", "rollback") and len(args) != 1:
         raise ValueError(f"Usage: aura {action}")
     if not (PROJECT / ".aura/verify.sh").is_file():
         raise ValueError("Run from a project root containing .aura/verify.sh")
@@ -92,14 +107,21 @@ def main(args):
     local = state / "aura-projects" / digest(os.fsencode(PROJECT))
     previous = local / "previous.json"
     if action == "update":
-        version = args[1].removeprefix("v") if len(args) == 2 else None
-        if len(args) > 2 or (version and not re.fullmatch(r"\d+\.\d+\.\d+", version)):
-            raise ValueError("Usage: aura update [VERSION]")
-        ref = "refs/tags/v" + version if version else "refs/heads/main"
-        git("fetch", "--no-tags", REPOSITORY + ".git", ref)
-        new, _ = resolve("FETCH_HEAD")
-        if version and new["version"] != version:
-            raise ValueError("Version tag differs from plugin version")
+        if args[1:2] == ["--local"]:
+            if len(args) != 3 or not re.fullmatch("[0-9a-f]{40}", args[2]):
+                raise ValueError("Provide the full 40-character commit ID from the trusted AURA checkout")
+            new, _ = resolve(args[2])
+            if new["commit"] != args[2]:
+                raise ValueError("Expected the commit itself, not a tag object")
+        else:
+            version = args[1].removeprefix("v") if len(args) == 2 else None
+            if len(args) > 2 or (version is not None and not re.fullmatch(r"\d+\.\d+\.\d+", version)):
+                raise ValueError("Usage: aura update [VERSION | --local SHA]")
+            ref = "refs/tags/v" + version if version else "refs/heads/main"
+            git("fetch", "--no-tags", REPOSITORY + ".git", ref)
+            new, _ = resolve("FETCH_HEAD")
+            if version and new["version"] != version:
+                raise ValueError("Version tag differs from plugin version")
         if LOCK.exists():
             old = json.loads(LOCK.read_text())
             verified(old)
@@ -142,7 +164,7 @@ def main(args):
                     not trust.exists() or json.loads(trust.read_text()) != identity):
                 raise ValueError("Review the project adapter and run aura install in this trusted checkout.")
     if action in ("install", "verify", "update", "rollback"):
-        print(f"AURA {lock['version']} verified · policy API {API}")
+        print(f"AURA {lock['version']} verified · policy API {API} · commit {lock['commit'][:12]}")
         return
     with tempfile.TemporaryDirectory(prefix="aura-") as directory:
         for name, data in files.items():

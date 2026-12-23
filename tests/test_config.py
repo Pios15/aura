@@ -13,6 +13,7 @@ class ConfigTests(Fixture):
         self.assertEqual(project_config(self.repo), json.loads((SRC / "config.example.json").read_text()))
         for invalid in ({"operator": {"effort": "high"}}, {"reviewer": {"model": "--help"}},
                         {"dispatch": {"jobs": False}}, {"dispatch": {"retries": -1}}, {"dispatch": {"retries": 6}},
+                        {"verification": {"network": "host"}}, {"verification": {"network": False}},
                         {"operator": {"reasoning_effort": "unknown"}}):
             with self.subTest(invalid=invalid):
                 self.configure(**invalid)
@@ -33,7 +34,8 @@ class ConfigTests(Fixture):
         self.assertIn('worker -c model_reasoning_effort="high"', (self.root / "flags").read_text())
 
     def test_plan_pins_project_settings(self):
-        self.configure(operator={"model": "pinned"}, dispatch={"jobs": 1, "retries": 1})
+        self.configure(operator={"model": "pinned"}, dispatch={"jobs": 1, "retries": 1},
+                       verification={"network": "none"})
         plan = self.root / "plan.json"
         plan.write_text(json.dumps([dict(id="a", title="A", scope="S", acceptance="C", verification="V")]))
 
@@ -49,7 +51,12 @@ class ConfigTests(Fixture):
         state = json.loads(flow("status"))
         self.assertEqual(state["dispatch"], {"jobs": 1, "retries": 1})
         run = root / state["tasks"]["a"]["runs"][0]
-        self.assertEqual(json.loads((run / "result.json").read_text())["requested_worker"]["model"], "pinned")
+        report = json.loads((run / "result.json").read_text())
+        self.assertEqual(report["requested_worker"]["model"], "pinned")
+        self.assertEqual(report["verification_network"], "none")
+        flow("review", "a")
+        flow("accept", "a", "--patch-sha256", report["patch_sha256"])
+        self.assertEqual(json.loads(flow("evidence"))["verification_network"], "none")
 
     def test_inherited_worker_ignores_new_defaults_and_rejects_conflicts(self):
         self.configure(operator={"model": "new-default"})
@@ -60,3 +67,17 @@ class ConfigTests(Fixture):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertNotIn("--model", (self.root / "flags").read_text())
         self.assertNotIn("model_reasoning_effort", (self.root / "flags").read_text())
+
+    def test_network_is_limited_only_for_verification(self):
+        from test_runner import DOCKER
+        self.configure(verification={"network": "none"})
+        self.tool("docker", DOCKER.replace('shift 2', 'shift 2\necho "$*" >> "$HOME/docker-calls"'))
+        self.assertNotEqual(self.worker("--verification-network", "default").returncode, 0)
+        result = self.worker()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        commands = (self.root / "docker-calls").read_text().splitlines()
+        operator, = [line for line in commands if line.startswith("create ")]
+        verifier, = [line for line in commands if line.startswith("run ")]
+        self.assertNotIn("--network=none", operator)
+        self.assertIn("--network=none", verifier)
+        self.assertNotIn("fixture-vol", verifier)

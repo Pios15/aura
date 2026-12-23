@@ -25,12 +25,13 @@ def main():
     try:
         config = project_config(repo)
         flags = worker_flags(role_settings(config, "operator", args))
+        flags.extend(["--verification-network", config["verification"]["network"]])
     except (OSError, ValueError) as error:
         parser.error(str(error))
     if args.jobs is None:
         args.jobs = config["dispatch"]["jobs"]
-    if args.jobs < 1 or output.is_relative_to(repo):
-        parser.error("Use positive --jobs and a new output directory outside the checkout")
+    if not 1 <= args.jobs <= 16 or output.is_relative_to(repo):
+        parser.error("Use 1–16 jobs and a new output directory outside the checkout")
     tasks = set()
     volumes = set()
     assignments = []

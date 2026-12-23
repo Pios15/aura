@@ -21,6 +21,14 @@ case "$1" in
     info) echo '["name=rootless"]';;
     image) echo IMAGE_ID;;
     volume|rm) exit 0;;
+    create)
+        while [ "$1" != --name ]; do shift; done
+        name=$2
+        while [ "$1" != IMAGE_ID ]; do shift; done
+        shift
+        printf '%s\\0' "$@" > "$HOME/$name";;
+    start)
+        exec python3 -c 'import os,sys; os.execvp("timeout", [b"timeout", *open(sys.argv[1],"rb").read().split(b"\\0")[:-1]])' "$HOME/$3";;
     run)
         while [ "$1" != IMAGE_ID ]; do shift; done
         shift
@@ -44,9 +52,27 @@ class Fixture(unittest.TestCase):
         self.bin = self.root / "bin"
         self.bin.mkdir()
         self.tool("docker", DOCKER)
+        self.tool("fixture-review", """#!/usr/bin/env python3
+import json, os, sys
+from pathlib import Path
+assert "--ephemeral" in sys.argv and "read-only" in sys.argv and "never" in sys.argv
+assert "--json" in sys.argv
+print(json.dumps(dict(type="turn.completed", usage=dict(input_tokens=20, output_tokens=3, cached_input_tokens=5))))
+evidence = json.loads(sys.stdin.read().splitlines()[-1])
+answer = {}
+for key, item in evidence.items():
+    report = json.loads((Path(item["directory"]) / "result.json").read_bytes())
+    answer[key] = dict(verdict=os.getenv("VERDICT_" + key, "approved"),
+                       patch_sha256=os.getenv("WRONG_HASH") or report["patch_sha256"],
+                       findings="Fixture review")
+Path(sys.argv[sys.argv.index("--output-last-message")+1]).write_text(json.dumps(answer))
+""")
         self.tool("codex", "#!/bin/sh\ncat >/dev/null\ntouch result\n")
         self.env = dict(os.environ, PATH=str(self.bin) + ":" + os.environ["PATH"],
                         HOME=str(self.root), TMPDIR=str(self.root), GIT_CONFIG_NOSYSTEM="1",
+                        GIT_AUTHOR_DATE="2026-01-01T00:00:00Z", GIT_COMMITTER_DATE="2026-01-01T00:00:00Z",
+                        GIT_AUTHOR_NAME="Test", GIT_COMMITTER_NAME="Test",
+                        GIT_AUTHOR_EMAIL="test@localhost", GIT_COMMITTER_EMAIL="test@localhost",
                         XDG_STATE_HOME=str(self.root / "state"), PYTHONDONTWRITEBYTECODE="1")
         self.env.pop("DOCKER_CONTEXT", None)
         self.env.pop("DOCKER_HOST", None)
@@ -56,6 +82,8 @@ class Fixture(unittest.TestCase):
 
     def tool(self, name, content):
         path = self.bin / name
+        if name == "codex":
+            content = content.replace("#!/bin/sh\n", '#!/bin/sh\ncase " $* " in *" --output-schema "*) exec fixture-review "$@";; esac\n')
         path.write_text(content)
         path.chmod(0o700)
 

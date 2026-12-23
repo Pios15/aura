@@ -3,29 +3,43 @@ import argparse
 import importlib.util
 import json
 from pathlib import Path
+import secrets
 import shutil
 import subprocess
 import sys
 
+import autonomy
+import monitor
 import issues
+import preflight
 import workflow
-from runtime import digest, local_docker, project_config, state_dir
+import workflow_cli
+from contracts import load_state
+from runtime import digest, image_id, local_docker, project_config, state_dir
 
 ISSUE_ACTIONS = {"preview-issues": [], "publish-issues": ["--publish"], "reconcile-issues": []}
-WORKFLOW_ACTIONS = ("plan", "approve", "dispatch", "status", "accept", "reject", "archive", "publish")
+WORKFLOW_ACTIONS = ("plan", "approve", "dispatch", "status", "evidence", "recover", "reverify", "reconcile-pr", "review", "accept", "reject", "archive", "publish")
 ROLE_ACTIONS = ("coordinator", "reviewer")
 ALIASES = {"run": "dispatch", "preview": "preview-issues", "create-issues": "publish-issues"}
 
 
-def doctor(project):
+def doctor(project, argv):
+    parser = argparse.ArgumentParser(prog="aura doctor")
+    parser.add_argument("--full", action="store_true")
+    parser.add_argument("--slot", type=int, action="append")
+    args = parser.parse_args(argv)
+    if args.slot and (not args.full or min(args.slot) < 1):
+        parser.error("Use --full and positive slot numbers")
     project_config(Path.cwd())
     for name in ("git", "gh", "docker", "codex"):
         if not shutil.which(name):
             raise ValueError(f"Missing tool: {name}")
     docker = local_docker()
-    subprocess.run([*docker, "image", "inspect", project["image"]], check=True,
-                   stdout=subprocess.DEVNULL, timeout=30)
+    image = image_id(docker, project["image"])
     print("Project configuration, host tools, rootless Docker and worker image checked.")
+    if args.full:
+        load_adapter(project)
+        preflight.full(project, docker, image, list(dict.fromkeys(args.slot or [1])))
 
 
 def confirm(question):
@@ -42,22 +56,7 @@ def review_options(action, root, state, task_id):
         confirm(f"Publish this reviewed change to {state['github']} targeting {state['target']}?")
         return ["--approved-head", state["head"]]
     if action == "review":
-        ids = [task_id] if isinstance(task_id, str) else task_id
-        if len(set(ids)) != len(ids):
-            raise ValueError("Choose distinct assignments")
-        runs = []
-        bases = set()
-        for key in ids:
-            task = state["tasks"][key]
-            if task["state"] != "review":
-                raise ValueError(f"{key} has no candidate awaiting review")
-            bases.add(task["run_base"])
-            run = root / task["runs"][-1]
-            runs.append(f"{key}: {run / 'assignment.md'} with evidence in {run}")
-        if len(bases) != 1:
-            raise ValueError("Review different bases separately")
-        return [f"Review against {root / 'objects.git'}. Check interactions and report a separate "
-                "verdict and patch SHA-256 per assignment.\n" + "\n".join(runs)]
+        return task_id
     task = state["tasks"][task_id]
     if task["state"] != "review":
         raise ValueError("This assignment has no candidate awaiting review")
@@ -68,8 +67,11 @@ def review_options(action, root, state, task_id):
     return [task_id, "--patch-sha256", digest(patch)]
 
 
-def options(args, project):
+def options(args, project, *, adapter=None):
     action = args.action
+    if action == "list":
+        monitor.list_epics(state_dir(), project["github"].lower(), args.json)
+        return None
     if action in ("plan", "preview-issues", "publish-issues"):
         flags = ["--plan", args.file]
         if action == "plan":
@@ -79,28 +81,74 @@ def options(args, project):
             if args.model:
                 flags.extend(["--model", args.model])
         return flags
+    if action in ("auto", "do"):
+        if project.get("adapter"):
+            api = getattr(adapter, "AUTONOMY_API", None)
+            if type(api) is not int or api != workflow.AUTONOMY_API:
+                raise ValueError("This adapter has no autonomous execution contract")
+            if action != "auto" or args.plan is not None:
+                raise ValueError("Adapters require an existing approved epic for auto")
+        flags = ["--hours", str(args.hours), "--target", project["target"]]
+        for path in args.allow or ():
+            flags.extend(["--allow", path])
+        if action == "auto":
+            flags.extend(["--jobs", str(args.jobs)])
+            if args.shared_review:
+                flags.append("--shared-review")
+        if args.session_tokens is not None:
+            flags.extend(["--session-tokens", str(args.session_tokens)])
+        if args.correct_once:
+            flags.append("--correct-once")
+        if args.draft:
+            flags.append("--draft")
+        if action == "do":
+            if args.slot < 1:
+                raise ValueError("Choose a positive Operator slot")
+            flags.extend(["--objective", args.objective, "--image", project["image"],
+                          "--volume", project["volume_prefix"] + str(args.slot)])
+        elif args.plan is not None:
+            flags.extend(["--plan", str(args.plan), "--image", project["image"],
+                          "--volume-prefix", project["volume_prefix"]])
+        if action == "do" or args.plan is not None:
+            if args.simple:
+                flags.append("--simple")
+            if args.tokens is not None:
+                flags.extend(["--tokens", str(args.tokens)])
+            if args.title is not None:
+                flags.extend(["--title", args.title])
+        return flags
+    if action == "reverify":
+        return [args.task]
+    if action == "reconcile-pr":
+        return ["--confirm-absent"]
     if action == "approve":
         if args.slot < 1:
             raise ValueError("Choose a positive Operator slot")
         flags = [args.task, "--volume", project["volume_prefix"] + str(args.slot)]
         if args.simple:
             flags.append("--simple")
+        for path in args.allow or ():
+            flags.extend(["--allow", path])
         if args.reuse:
             flags.append("--reuse")
         return flags
     if action == "reject":
         return [args.task, "--reason", args.reason]
-    if action in ("review", "accept", "publish", "status"):
+    if action in ("review", "accept", "publish", "status", "watch", "cancel"):
         key = f"workflow:{project['github'].lower()}:{args.epic}"
         root = state_dir() / digest(key.encode())
         if not (root / "state.json").exists():
             raise ValueError(f"No plan for epic {args.epic}. Run aura plan {args.epic}.")
-        state = json.loads((root / "state.json").read_text())
-        if action == "status":
-            print(f"Epic {args.epic} · {project['github']}")
-            for name, task in state["tasks"].items():
-                print(f"{name}  {task['state']}  {len(task['runs'])} attempts")
-            workflow.show_usage(state)
+        if action in ("status", "watch"):
+            try:
+                monitor.display(root, watch=action == "watch", interval=getattr(args, "interval", 2),
+                                machine=args.json)
+            except KeyboardInterrupt:
+                pass  # The observer never owns or cancels an execution.
+            return None
+        state = load_state(root / "state.json", project["github"].lower(), args.epic)
+        if action == "cancel":
+            autonomy.cancel(root, state)
             return None
         return review_options(action, root, state, getattr(args, "task", None))
     if action in ROLE_ACTIONS:
@@ -111,54 +159,79 @@ def options(args, project):
 def parse(argv):
     parser = argparse.ArgumentParser(prog="aura")
     subs = parser.add_subparsers(dest="action", required=True)
-    for name in (*ALIASES, "plan", "approve", "status", "review", "accept", "reject",
+    subs.add_parser("list").add_argument("--json", action="store_true")
+    for action in ("auto", "do"):
+        sub = subs.add_parser(action)
+        if action == "do":
+            sub.add_argument("objective")
+            sub.add_argument("--epic", type=int)
+            sub.add_argument("--slot", type=int, default=1)
+        else:
+            sub.add_argument("epic", type=int, nargs="?")
+        workflow_cli.grant_options(sub, action)
+    for name in (*ALIASES, "plan", "approve", "status", "evidence", "watch", "cancel", "recover", "reverify", "reconcile-pr", "review", "accept", "reject",
                  "publish", "archive", *ROLE_ACTIONS):
         sub = subs.add_parser(name)
         if name in ROLE_ACTIONS:
             sub.add_argument("prompt")
             continue
         sub.add_argument("epic", type=int)
+        if name in ("watch", "status"):
+            sub.add_argument("--json", action="store_true")
+        if name == "watch":
+            sub.add_argument("--interval", type=int, default=2, choices=range(1, 61), metavar="SECONDS")
         if name in ("preview", "create-issues", "plan"):
             sub.add_argument("file", nargs="?", default="plan.json")
         if name == "plan":
             sub.add_argument("--tokens", type=int)
             sub.add_argument("--model")
+        if name == "reconcile-pr":
+            sub.add_argument("--confirm-absent", action="store_true", required=True)
         if name == "review":
             sub.add_argument("task", nargs="+")
-        if name in ("approve", "accept", "reject"):
+        if name in ("approve", "accept", "reject", "reverify"):
             sub.add_argument("task")
         if name == "approve":
             sub.add_argument("--slot", type=int, default=1)
             sub.add_argument("--simple", action="store_true")
+            sub.add_argument("--allow", action="append")
             sub.add_argument("--reuse", action="store_true")
         if name == "reject":
             sub.add_argument("reason")
     args = parser.parse_args(argv)
     args.action = ALIASES.get(args.action, args.action)
+    workflow_cli.validate_grant_options(parser, args)
+    if args.action == "auto" and args.epic is None and args.plan is None:
+        parser.error("Choose an existing epic or provide --plan FILE for a new local plan")
+    if args.action in ("do", "auto") and args.epic is None:
+        args.epic = 10000000 + secrets.randbelow(90000000)
     if getattr(args, "epic", 1) < 1:
         parser.error("Use a positive epic number")
     return args
 
 
+def load_adapter(project):
+    adapter = None
+    if project.get("adapter"):
+        path = Path(project["adapter"]).resolve()
+        sys.path.insert(0, str(path.parent))
+        spec = importlib.util.spec_from_file_location("aura_project_adapter", path)
+        adapter = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(adapter)
+        adapter.prepare_host()
+    return adapter
+
+
 def main(argv):
     try:
         project = json.loads(Path(".aura/project.json").read_text())
-        if argv == ["doctor"]:
-            return doctor(project)
+        if argv[:1] == ["doctor"]:
+            return doctor(project, argv[1:])
         args = parse(argv)
-        adapter = None
-        if project.get("adapter"):
-            path = Path(project["adapter"]).resolve()
-            sys.path.insert(0, str(path.parent))
-            spec = importlib.util.spec_from_file_location("aura_project_adapter", path)
-            adapter = importlib.util.module_from_spec(spec)
-            spec.loader.exec_module(adapter)
-            adapter.prepare_host()
-        flags = options(args, project)
+        adapter = load_adapter(project)
+        flags = options(args, project, adapter=adapter)
         if flags is None:
             return
-        if args.action == "review":
-            args.action = "reviewer"
         if args.action == "approve" and sys.stdin.isatty():
             flags.append("--interactive")
         args.options = flags
@@ -169,12 +242,11 @@ def main(argv):
         if args.action in ROLE_ACTIONS:
             return subprocess.call([sys.executable, "-B", str(directory / "session.py"), args.action, *flags])
         if args.action in ISSUE_ACTIONS:
-            sys.argv = ["aura", "--repo", project["github"], "--epic", str(args.epic),
-                        *flags, *ISSUE_ACTIONS[args.action]]
-            return issues.main()
+            return issues.main(argv=["--repo", project["github"], "--epic", str(args.epic),
+                                     *flags, *ISSUE_ACTIONS[args.action]])
         if args.action == "plan":
             flags.extend(["--target", project["target"], "--base", project["target"], "--from-issues"])
-        sys.argv = ["aura", "--github", project["github"], "--epic", str(args.epic), args.action, *flags]
-        return workflow.main()
+        return workflow.main(argv=["--github", project["github"], "--epic", str(args.epic),
+                                   args.action, *flags])
     except (OSError, KeyError, ValueError, subprocess.SubprocessError, EOFError) as error:
         sys.exit(f"AURA: {error}")
