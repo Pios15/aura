@@ -7,6 +7,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import time
 import uuid
 
 SRC = Path(__file__).resolve().parents[1] / "skills/aura"
@@ -59,6 +60,58 @@ out.write_text(json.dumps(dict(objective=dict(verdict="approved", findings="Fixt
     print("Autonomous review and combined verification passed")
 
 
+def cancellation_smoke(root, repo, name, docker):
+    """Stop the runner after Docker create and again during a running Operator."""
+    tools = root / "startup"
+    tools.mkdir()
+    wrapper = tools / "docker"
+    wrapper.write_text("""#!/bin/sh
+set -eu
+if [ "$3" = create ]; then
+    "$REAL_DOCKER" "$@"
+    touch "$CREATED"
+    exec sleep 45
+fi
+exec "$REAL_DOCKER" "$@"
+""")
+    wrapper.chmod(0o755)
+    task = root / "hold"
+    task.write_text("hold")
+    marker = root / "created"
+
+    def containers(*extra):
+        return subprocess.check_output([*docker, "ps", "-q", "--filter", "volume=" + name, *extra],
+                                       timeout=10).strip()
+
+    for stage in ("startup", "running"):
+        dest = root / ("cancel-" + stage)
+        env = dict(os.environ, XDG_STATE_HOME=str(root / "state"))
+        if stage == "startup":
+            env.update(PATH=str(tools) + os.pathsep + env["PATH"],
+                       REAL_DOCKER=shutil.which("docker"), CREATED=str(marker))
+        cmd = [sys.executable, "-B", str(SRC / "run.py"), "--repo", str(repo), "--image", name,
+               "--auth-volume", name, "--task", str(task), "--output", str(dest)]
+        with subprocess.Popen(cmd, env=env, stderr=subprocess.PIPE) as proc:
+            try:
+                deadline = time.monotonic() + 30
+                while proc.poll() is None and time.monotonic() < deadline:
+                    ready = marker.exists() if stage == "startup" else bool(containers())
+                    if ready:
+                        break
+                    time.sleep(.1)
+                else:
+                    raise RuntimeError("Unable to reach Docker " + stage)
+            finally:
+                if proc.poll() is None:
+                    proc.terminate()
+                proc.communicate(timeout=40)
+        report = json.loads((dest / "result.json").read_bytes())
+        if (proc.returncode == 0 or report["status"] != "interrupted_or_failed"
+                or (dest / "changes.patch").exists() or containers("-a")):
+            raise RuntimeError("Incomplete cleanup after " + stage)
+        print("Docker cancellation passed during", stage)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--image", required=True, help="Local Git, timeout, JDK, Node and Python image")
@@ -88,7 +141,7 @@ case "$*" in
 esac
 test "$CODEX_HOME" = /codex-home
 grep -q ' /codex-home ' /proc/self/mountinfo
-cat >/dev/null
+if [ "$(cat)" = hold ]; then exec sleep 45; fi
 echo ok > worker-result
 """)
         stub.chmod(0o755)
@@ -134,6 +187,7 @@ echo ok > worker-result
                 print(language, "passed")
             repo = root / "python"
             subprocess.run(["git", "branch", "-M", "main"], cwd=repo, check=True)
+            cancellation_smoke(root, repo, name, docker)
             autonomous_smoke(root, repo, name)
         finally:
             subprocess.run([*docker, "volume", "rm", name], stdout=subprocess.DEVNULL)

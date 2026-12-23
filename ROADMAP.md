@@ -5,42 +5,19 @@ the owner authorizes the scope once and reviews the resulting PR. AURA stops
 for an unresolved design, security, licensing or verification decision.
 Merges stay with the owner.
 
-This is a proposed release sequence. Development builds currently retain the
-0.6.0 package version. Use the commit printed by `aura verify` to identify
-the helpers in use. Experimental features on this branch span several
-milestones. Each milestone below needs its own release decision.
-
-## Corrective release for 0.6.x
-
-The original 0.6.0 workflow at `60462fc` could accept a verified patch
-without recording independent review. Verifier exits 75 and 125 could also
-cause a repeated Operator call. Prioritize a small backport for consumers
-that cannot adopt the whole development branch.
-
-- Require a recorded favorable verdict bound to the exact candidate before
-  acceptance and publication. Document fresh review of historical work.
-- Separate a confirmed pre-launch failure from an ambiguous process exit.
-  Preserve the failed candidate and never relaunch on verifier failure.
-- Validate a lost PR response against the intended repository, head, target
-  and mode. Never overwrite an existing branch.
-- Exercise the backport with historical approvals, a project adapter and a
-  locked upgrade and rollback. Publish migration notes before tagging.
-
 ## 0.7.0 — foundations
 
-The branch includes versioned state and result readers, historical approval
-fixtures, recoverable reservations, a Codex provider module, a shorter README
-and a [setup guide](docs/guide.md).
+[Release notes and upgrade guidance](CHANGELOG.md) cover the review and
+retry fixes for 0.6.0, historical approvals, local state recovery and
+experimental unattended execution. Use the commit printed by `aura verify`
+to identify the exact helpers in use.
 
-1. Run clean installs and [rootless container tests](docs/guide.md#verification)
-   on supported hosts. Include interrupted Docker startup and cancellation.
-2. Extend the Git ref interruption regression to storage failures.
-   Demonstrate that recovery cannot advance a dependency or spend a second
-   reservation without evidence.
-3. Preserve the flat helper layout and policy API while separating orchestration
-   from CLI input. Keep decision logic testable without subprocesses.
-4. Document the adapter trust boundary, including imports and local account
-   state. Validate upgrades against a consumer pinned to the previous release.
+The [offline suite](CONTRIBUTING.md) covers interrupted reservations,
+storage failure between integration and state persistence, and legacy
+upgrades. The [rootless Docker harness](docs/guide.md#verification)
+also exercises cancellation at startup and during execution.
+
+The following milestones are proposed. Each needs its own release decision.
 
 ## 0.8.0 — bounded autonomy
 

@@ -1,0 +1,49 @@
+# AURA 0.7.0
+
+AURA now requires a recorded independent review before integration.
+The guided workflow remains available. Bounded unattended execution is
+experimental.
+
+## Fixes for existing projects
+
+- Acceptance checks the exact assignment, candidate patch, verification
+  evidence and favorable review. Resuming dependent work checks the
+  existing integration history.
+- Verifier exits 75 and 125 no longer trigger another Operator. Automatic
+  retries require a confirmed failure before the Operator could start.
+  Use `aura reverify EPIC TASK` for one explicit recheck of a failed
+  candidate after investigating the original failure.
+- Interrupted reservations, integration and uncertain PR creation have
+  recovery paths. Publication checks the target and refuses to overwrite
+  an existing branch.
+
+## New capabilities
+
+- Run one objective with `aura do` or a reviewed batch with `aura auto`.
+  Specify exact files and a duration. Corrections and draft publication
+  require separate authorization. AURA never merges consumer PRs.
+- Inspect progress with `aura list`, `aura status` and `aura watch`.
+  Use `aura cancel`, `aura recover` and `aura evidence` for interruption
+  handling and local verification receipts.
+- Opt into network-disabled verifier containers. Session token thresholds
+  include Operators and Reviewers and apply between calls. A running wave
+  can exceed the threshold. Provider usage cannot establish remaining quota.
+
+## Upgrade from 0.5 or 0.6
+
+1. Finish active work, back up private state and update the trusted AURA
+   launcher checkout to the reviewed `v0.7.0` tag. Keep the prior lock.
+2. In the consumer checkout run `aura update 0.7.0`, then `aura verify`
+   and `aura doctor --full`. Review the lock before committing it.
+   Existing projects using copied helpers should upgrade all helpers together.
+3. Review any previously integrated assignment missing an independent
+   verdict with `aura review EPIC TASK`. An unversioned approved task
+   with earlier attempts can represent an interrupted retry. Inspect it
+   and explicitly approve it again before dispatch.
+4. Policy API 1 remains supported. Existing adapters stay guided unless
+   they explicitly adopt the unattended execution contract. Rollback
+   restores helper selection only. Avoid downgrading an active workflow.
+
+Read the [setup guide](docs/guide.md) and [unattended execution guide](docs/autonomy.md)
+before granting access. Offline fixtures exercise the workflow and container
+boundaries. Live provider and automated draft PR trials remain open for 0.8.0.
