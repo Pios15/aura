@@ -52,6 +52,40 @@ authorizing a new invocation.
   already sent can finish after cancellation. Usage is an estimate and
   excludes host Reviewer sessions. No automatic account or model fallback.
 
+## Observe and stop a session
+
+From a second terminal in the project use these commands.
+
+```sh
+aura status 43 --json
+aura watch 43 --interval 2
+aura cancel 43
+aura recover 43
+```
+
+Status shows the latest session, time remaining while active, dependencies,
+attempts, stage, review verdict and suggested next action. The JSON summary
+uses schema 1. It excludes prompts, raw errors, patches, findings, account
+identifiers and log paths. It still includes repository and task names,
+commit IDs and the PR URL. Treat it as project data. The lower-level
+`workflow.py status` command still prints private state.
+
+Watch follows an autonomous session until its local lease ends. Add
+`--json` for one JSON object per changed snapshot. Stopping the observer
+does not interrupt work. The displayed countdown uses the host clock.
+The execution deadline uses monotonic time.
+
+Cancel requests termination of the current authorization only. It never
+signals a PID from state. Allow time for child and container cleanup.
+A remote request already sent can still complete. Inspect the remote
+before retrying a publication with an uncertain result.
+
+Recover takes the exclusive epic lock. It checks stranded runs against
+their original approval and actual candidate bytes, retaining valid
+completed candidates for review. Incomplete evidence requires reapproval.
+It never dispatches, accepts or publishes. Repeat `auto` with a fresh
+duration and scope to continue eligible work after recovery.
+
 ## Trust boundaries
 
 Only list ordinary non-executable files. AURA checks actual Git paths and

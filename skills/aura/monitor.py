@@ -1,0 +1,143 @@
+"""Private-state projections for the short CLI. Never emit prompts or raw logs."""
+from datetime import datetime, timezone
+import json
+from pathlib import Path
+import time
+
+import autonomy
+
+
+def usage_summary(attempts):
+    tokens = cached = unknown = 0
+    for attempt in attempts:
+        try:
+            report = json.loads(Path(attempt["result"]).read_bytes())
+            usage = report["usage"]
+            inputs, outputs = usage["input_tokens"], usage["output_tokens"]
+            reused = usage.get("cached_input_tokens", 0)
+            if any(type(n) is not int or n < 0 for n in (inputs, outputs, reused)):
+                raise ValueError("Invalid token usage")
+        except (FileNotFoundError, ValueError, KeyError, TypeError):
+            unknown += 1
+        else:
+            cached += reused
+            tokens += inputs + outputs
+    return dict(attempts=len(attempts), estimated_cents=sum(a["cents"] for a in attempts),
+                tokens=tokens, cached_input_tokens=cached, unknown_usage=unknown)
+
+
+def next_action(task, active, waiting):
+    state = task["state"]
+    if state == "integrated":
+        return "complete"
+    if waiting:
+        return "wait_for_prerequisites"
+    if state in ("failed", "interrupted", "rejected"):
+        return "inspect_before_reapproval"
+    if state == "planned":
+        return "approve"
+    if state == "running" or task.get("stage"):
+        return "wait" if active else "inspect_or_recover"
+    if state == "review":
+        verdict = task.get("review", {}).get("verdict")
+        if verdict == "blocked":
+            return "human_decision"
+        if verdict == "changes_requested":
+            return "inspect_findings"
+        if task.get("blocked"):
+            return "inspect_evidence"
+        if verdict == "approved":
+            return "wait" if active else "accept"
+        return "wait" if active else "review"
+    return "wait" if active else "dispatch"
+
+
+def snapshot(root, state, now=None):
+    now = now or datetime.now(timezone.utc)
+    grant = (state.get("grants") or [{}])[-1]
+    active = autonomy.active(root, grant)
+    session = None
+    if grant:
+        status = grant.get("outcome", "completed" if grant.get("completed") else "interrupted")
+        session = dict(id=grant["id"], status="running" if active else status,
+                       started=grant["started"], draft=grant["draft"])
+        if active and autonomy.cancel_path(root, grant["id"]).exists():
+            session["status"] = "cancelling"
+        if grant.get("expires"):
+            session["expires"] = grant["expires"]
+            if active:
+                left = datetime.fromisoformat(grant["expires"]) - now
+                session["remaining_seconds"] = max(0, int(left.total_seconds()))
+    tasks = {}
+    for key, task in state["tasks"].items():
+        waiting = [dep for dep in task["depends"] if state["tasks"][dep]["state"] != "integrated"]
+        stage = task.get("stage", task["state"])
+        item = dict(state=task["state"], attempts=len(task["runs"]), waiting_for=waiting,
+                    verdict=task.get("review", {}).get("verdict"), blocked=bool(task.get("blocked")),
+                    next_action=next_action(task, active, waiting))
+        if task["runs"]:
+            path = root / task["runs"][-1] / "result.json"
+            try:
+                result = json.loads(path.read_bytes())
+                item["last_result"] = result["status"]
+                if task["state"] == "running":
+                    stage = result.get("stage", "snapshot")
+            except (FileNotFoundError, ValueError, KeyError, TypeError):
+                item["last_result"] = "unavailable"
+        item["stage"] = stage
+        tasks[key] = item
+    pub = state.get("publication", {})
+    return dict(schema=1, github=state["github"], epic=state["epic"], head=state["head"],
+                target=state["target"], session=session, active=active, tasks=tasks,
+                publication=pub.get("url"), publication_pending=bool(pub and not pub.get("url")),
+                usage=usage_summary(state.get("attempts", [])),
+                token_threshold=state.get("limits", {}).get("tokens_per_epic", 0))
+
+
+def render(data):
+    lines = [f"Epic {data['epic']} · {data['github']} → {data['target']} · {data['head'][:12]}"]
+    session = data["session"]
+    if session:
+        left = session.get("remaining_seconds")
+        remaining = f" · {left}s remaining" if left is not None else ""
+        lines.append(f"Autonomy {session['status']}{remaining}")
+    for key, task in data["tasks"].items():
+        parts = [key, task["stage"], f"{task['attempts']} attempts"]
+        if task["verdict"]:
+            parts.append(task["verdict"])
+        if task["blocked"]:
+            parts.append("blocked")
+        if task["state"] == "failed":
+            parts.append(task.get("last_result", "unavailable"))
+        if task["waiting_for"]:
+            parts.append("waiting for " + ", ".join(task["waiting_for"]))
+        elif task["next_action"] not in ("wait", "complete"):
+            parts.append(task["next_action"].replace("_", " "))
+        lines.append("  ".join(parts))
+    usage = data["usage"]
+    lines.append(f"Operators {usage['tokens']:,} tokens · {usage['cached_input_tokens']:,} cached input"
+                 f" · {usage['unknown_usage']} unmetered · {usage['estimated_cents']} estimated cents")
+    if data["token_threshold"]:
+        remaining = max(0, data["token_threshold"] - usage["tokens"])
+        lines.append("Further waves blocked by missing usage" if usage["unknown_usage"]
+                     else f"{remaining:,} remaining before next wave check")
+    if data["publication"]:
+        lines.append(data["publication"])
+    elif data["publication_pending"]:
+        lines.append("Publication unresolved. Check remote branch and PR before retrying.")
+    return "\n".join(lines)
+
+
+def display(root, *, watch=False, interval=2, machine=False):
+    """Emit snapshots on change. End when the monitored session releases its lease."""
+    previous = None
+    while True:
+        state = json.loads((root / "state.json").read_bytes())
+        data = snapshot(root, state)
+        line = json.dumps(data, sort_keys=True) if machine else render(data)
+        if line != previous:
+            print(line, flush=True)
+            previous = line
+        if not watch or not data["active"]:
+            return
+        time.sleep(interval)

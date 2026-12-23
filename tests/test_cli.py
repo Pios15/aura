@@ -174,3 +174,44 @@ esac
         result = self.aura("doctor", "--full")
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("--output-schema", result.stderr)
+
+    def test_watch_cancel_recover_then_resume_from_verified_patch(self):
+        import time
+        self.assertEqual(self.aura("install").returncode, 0)
+        subprocess.run(["git", "branch", "-M", "main"], cwd=self.repo, check=True, env=self.env)
+        reviewer = self.bin / "fixture-review"
+        original = reviewer.read_text()
+        # The Reviewer is a single blocking process. Cancellation must kill it.
+        self.tool("fixture-review", "#!/bin/sh\ntouch \"$HOME/ready\"\nexec sleep 20\n")
+        cmd = [self.source / "aura", "do", "private objective", "--epic", "77",
+               "--hours", "1", "--allow", "result"]
+        with subprocess.Popen(cmd, cwd=self.repo, env=self.env, stdout=subprocess.PIPE,
+                              stderr=subprocess.PIPE, text=True) as proc:
+            deadline = time.monotonic() + 10
+            while not (self.root / "ready").exists() and proc.poll() is None and time.monotonic() < deadline:
+                time.sleep(.025)
+            self.assertTrue((self.root / "ready").exists())
+            result = self.aura("status", "77", "--json")
+            self.assertNotIn("private objective", result.stdout)
+            self.assertNotIn(str(self.root), result.stdout)
+            snapshot = json.loads(result.stdout)
+            self.assertTrue(snapshot["active"])
+            self.assertEqual(snapshot["tasks"]["objective"]["stage"], "independent_review")
+            self.assertNotEqual(self.aura("recover", "77").returncode, 0)
+            self.assertEqual(self.aura("cancel", "77").returncode, 0)
+            _, stderr = proc.communicate(timeout=6)
+            self.assertIn("cancelled", stderr)
+            self.assertNotEqual(proc.returncode, 0)
+        data = json.loads(self.aura("watch", "77", "--json").stdout)
+        self.assertEqual(data["session"]["status"], "cancelled")
+        self.assertFalse(data["active"])
+        self.assertNotEqual(self.aura("cancel", "77").returncode, 0)
+        self.assertEqual(self.aura("recover", "77").returncode, 0)
+        self.tool("fixture-review", original)
+        resume = self.aura("auto", "77", "--hours", "1", "--allow", "result")
+        self.assertEqual(resume.returncode, 0, resume.stderr)
+        latest = json.loads(self.aura("status", "77", "--json").stdout)
+        self.assertEqual(latest["session"]["status"], "completed")
+        self.assertNotEqual(latest["session"]["id"], data["session"]["id"])
+        self.assertEqual(latest["tasks"]["objective"]["attempts"], 1)
+        self.assertEqual(latest["tasks"]["objective"]["state"], "integrated")

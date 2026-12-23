@@ -7,13 +7,15 @@ import shutil
 import subprocess
 import sys
 
+import autonomy
+import monitor
 import issues
 import preflight
 import workflow
 from runtime import digest, image_id, local_docker, project_config, state_dir
 
 ISSUE_ACTIONS = {"preview-issues": [], "publish-issues": ["--publish"], "reconcile-issues": []}
-WORKFLOW_ACTIONS = ("plan", "approve", "dispatch", "status", "review", "accept", "reject", "archive", "publish")
+WORKFLOW_ACTIONS = ("plan", "approve", "dispatch", "status", "recover", "review", "accept", "reject", "archive", "publish")
 ROLE_ACTIONS = ("coordinator", "reviewer")
 ALIASES = {"run": "dispatch", "preview": "preview-issues", "create-issues": "publish-issues"}
 
@@ -98,27 +100,21 @@ def options(args, project):
         return flags
     if action == "reject":
         return [args.task, "--reason", args.reason]
-    if action in ("review", "accept", "publish", "status"):
+    if action in ("review", "accept", "publish", "status", "watch", "cancel"):
         key = f"workflow:{project['github'].lower()}:{args.epic}"
         root = state_dir() / digest(key.encode())
         if not (root / "state.json").exists():
             raise ValueError(f"No plan for epic {args.epic}. Run aura plan {args.epic}.")
-        state = json.loads((root / "state.json").read_text())
-        if action == "status":
-            print(f"Epic {args.epic} · {project['github']}")
-            for name, task in state["tasks"].items():
-                stage = task.get("stage", task["state"])
-                if task["state"] == "running":
-                    report = root / task["runs"][-1] / "result.json"
-                    if report.exists():
-                        stage = json.loads(report.read_bytes()).get("stage", stage)
-                verdict = task.get("review", {}).get("verdict", "")
-                print(f"{name}  {stage}  {len(task['runs'])} attempts  {verdict}")
-                if task.get("blocked"):
-                    print("  Blocked", ascii(task["blocked"]))
-            if state.get("publication", {}).get("url"):
-                print(state["publication"]["url"])
-            workflow.show_usage(state)
+        if action in ("status", "watch"):
+            try:
+                monitor.display(root, watch=action == "watch", interval=getattr(args, "interval", 2),
+                                machine=args.json)
+            except KeyboardInterrupt:
+                pass  # The observer never owns or cancels an execution.
+            return None
+        state = json.loads((root / "state.json").read_bytes())
+        if action == "cancel":
+            autonomy.cancel(root, state)
             return None
         return review_options(action, root, state, getattr(args, "task", None))
     if action in ROLE_ACTIONS:
@@ -140,13 +136,17 @@ def parse(argv):
         sub.add_argument("--hours", type=float, required=True)
         sub.add_argument("--correct-once", action="store_true")
         sub.add_argument("--draft", action="store_true")
-    for name in (*ALIASES, "plan", "approve", "status", "review", "accept", "reject",
+    for name in (*ALIASES, "plan", "approve", "status", "watch", "cancel", "recover", "review", "accept", "reject",
                  "publish", "archive", *ROLE_ACTIONS):
         sub = subs.add_parser(name)
         if name in ROLE_ACTIONS:
             sub.add_argument("prompt")
             continue
         sub.add_argument("epic", type=int)
+        if name in ("watch", "status"):
+            sub.add_argument("--json", action="store_true")
+        if name == "watch":
+            sub.add_argument("--interval", type=int, default=2, choices=range(1, 61), metavar="SECONDS")
         if name in ("preview", "create-issues", "plan"):
             sub.add_argument("file", nargs="?", default="plan.json")
         if name == "plan":

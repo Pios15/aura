@@ -42,7 +42,7 @@ commits private and runs from the committed local target branch.
 ```sh
 aura do "Document the parser's empty input behavior" \
   --epic 42 --hours 1 --allow docs/parser.md
-aura status 42
+aura status 42 --json
 ```
 
 To explicitly authorize pushing a feature branch and opening a draft PR,

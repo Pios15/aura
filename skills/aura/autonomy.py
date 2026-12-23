@@ -1,6 +1,8 @@
 """One local, expiring authorization. Never inferred from repository content."""
 from contextlib import contextmanager
+import fcntl
 import math
+import re
 from pathlib import PurePosixPath
 import signal
 import time
@@ -10,17 +12,34 @@ class Expired(BaseException):
     pass
 
 
+class Cancelled(BaseException):
+    pass
+
+
 @contextmanager
-def deadline(hours):
+def deadline(hours, cancellation=None):
     if not math.isfinite(hours) or not 0 < hours <= 24:
         raise ValueError("Choose a positive duration up to 24 hours")
+    until = time.monotonic() + hours * 3600
+
     def stop(signum, frame):
-        raise Expired()
+        if time.monotonic() >= until:
+            raise Expired()
+        if cancellation is not None and cancellation.exists():
+            raise Cancelled()
+        arm()
+
+    def arm():
+        remaining = until - time.monotonic()
+        seconds = min(0.5, remaining) if cancellation is not None else remaining
+        signal.setitimer(signal.ITIMER_REAL, max(seconds, 0.000001))
+
     previous = signal.signal(signal.SIGALRM, stop)
     try:
-        until = time.monotonic() + hours * 3600
-        signal.setitimer(signal.ITIMER_REAL, max(hours * 3600, 0.000001))
+        arm()
         yield until
+    except Cancelled:
+        raise ValueError("Session cancelled. Inspect status before resuming.") from None
     except Expired:
         raise ValueError("Authorization expired. Inspect status before resuming.") from None
     finally:
@@ -55,3 +74,47 @@ def check_changes(raw, paths):
         if (old not in (b"000000", b"100644") or new != b"100644"
                 or path.decode("utf-8") not in paths):
             raise ValueError(f"Change outside autonomous authorization {path!r}")
+
+
+def cancel_path(root, session):
+    if not re.fullmatch("[0-9a-f]{32}", session):
+        raise ValueError("Invalid session identifier")
+    return root / ("cancel-" + session)
+
+
+@contextmanager
+def session_lease(root, session):
+    # A separate file lets observers probe liveness without racing the epic lock.
+    path = root / ("session-" + session)
+    with path.open("xb") as handle:
+        fcntl.flock(handle, fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            path.unlink(missing_ok=True)
+
+
+def active(root, grant):
+    if not grant or grant.get("outcome") or grant.get("completed"):
+        return False
+    try:
+        with (root / ("session-" + grant["id"])).open("rb") as handle:
+            fcntl.flock(handle, fcntl.LOCK_SH | fcntl.LOCK_NB)
+    except FileNotFoundError:
+        pass
+    except BlockingIOError:
+        return True
+    return False
+
+
+def cancel(root, state):
+    grant = (state.get("grants") or [{}])[-1]
+    if not active(root, grant):
+        raise ValueError("No active autonomous session")
+    cancel_path(root, grant["id"]).touch(mode=0o600)
+    print("Cancellation requested for", grant["id"])
+
+
+def checkpoint(root, grant):
+    if grant and cancel_path(root, grant["id"]).exists():
+        raise Cancelled()

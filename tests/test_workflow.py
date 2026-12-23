@@ -339,3 +339,21 @@ echo '{"type":"turn.completed","usage":{"input_tokens":10,"cached_input_tokens":
         for mode in ("120000", "100755", "160000", "000000"):
             with self.subTest(mode=mode), self.assertRaises(ValueError):
                 check_changes(f":100644 {mode} a b M\0src/file\0".encode(), ["src/file"])
+
+    def test_recover_validates_evidence_and_never_dispatches(self):
+        root = self.efficiency_plan()
+        self.flow("approve", "docs", "--volume", "test")
+        self.flow("recover")
+        self.assertFalse((self.root / "prompt").exists())
+        self.flow("dispatch")
+        state = self.status()
+        task = state["tasks"]["docs"]
+        task["state"] = "running"
+        (root / "state.json").write_text(json.dumps(state))
+        patch = root / task["runs"][0] / "changes.patch"
+        patch.write_bytes(b"corrupt")
+        self.flow("recover")
+        self.flow("recover")
+        current = self.status()["tasks"]["docs"]
+        self.assertEqual(current["state"], "interrupted")
+        self.assertEqual(current["runs"], task["runs"])
