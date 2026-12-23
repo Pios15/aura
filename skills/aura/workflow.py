@@ -18,10 +18,11 @@ import codex_provider
 import ledger
 import publication
 import reviews
+import workflow_cli
 from contracts import AttemptResult, Decision, STATE_VERSION, load_state, read_result
 from issues import github, requests
 from monitor import reviewer_usage, usage_summary
-from runtime import LIMIT_DEFAULTS, DISPATCH_DEFAULTS, model_options, project_config, role_settings, worker_flags
+from runtime import LIMIT_DEFAULTS, DISPATCH_DEFAULTS, project_config, role_settings, worker_flags
 from runtime import claims, digest, image_id, local_docker, output, save, state_dir
 
 
@@ -91,8 +92,8 @@ class Policy:
 DEFAULT = Policy()
 
 
-def initialize(args, root, policy=DEFAULT):
-    tasks = json.loads(args.plan.read_text())
+def initialize(args, root, policy=DEFAULT, *, objective=None, authorization=None):
+    tasks = [objective] if objective else json.loads(args.plan.read_text())
     plan = list(policy.render_issues(args.github, args.epic, tasks))
     target = args.target
     git(args.repo, "check-ref-format", "refs/heads/" + target)
@@ -134,12 +135,18 @@ def initialize(args, root, policy=DEFAULT):
         subprocess.run(["git", "init", "--bare", "-q", str(repo)], check=True)
         git(repo, "fetch", "-q", "--no-tags", "--", str(args.repo.resolve()), base)
         git(repo, "update-ref", "refs/aura/base", base)
-        save(staging / "state.json", dict(schema_version=STATE_VERSION, github=args.github, epic=args.epic, target=target,
+        state = dict(schema_version=STATE_VERSION, github=args.github, epic=args.epic, target=target,
              base=base, head=base, image=image, worker=worker, reviewer=config["reviewer"],
              simple_operator=config["simple_operator"], dispatch=config["dispatch"],
              policy=policy.name, limits=config["limits"], operator_flags=policy.configure_operator().flags(),
-             tasks=records, created=now(), plan_approver=os.getuid()))
+             tasks=records, created=now(), plan_approver=os.getuid())
+        if objective:
+            state["local_objective"] = True
+            state["public_title"] = objective["title"]
+            approve_task(staging, state, records["objective"], authorization, policy)
+        save(staging / "state.json", state)
         staging.rename(root)
+        ledger.sync_directory(root.parent)
 
 
 def current(task, state, policy=DEFAULT):
@@ -628,56 +635,27 @@ def execute_grant(root, state, args, policy, persist, lease, until, grant):
     return 0
 
 
-def main(policy=DEFAULT):
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--github", required=True, help="GitHub.com OWNER/REPO")
-    parser.add_argument("--epic", required=True, type=int)
-    subs = parser.add_subparsers(dest="action", required=True)
-    init = subs.add_parser("plan")
-    model_options(init)
-    init.add_argument("--tokens", type=int)
-    init.add_argument("--repo", type=Path, default=Path.cwd())
-    for name in ("target", "image"):
-        init.add_argument("--" + name, required=True)
-    init.add_argument("--from-issues", action="store_true", help="Resolve every assignment from linked GitHub issues")
-    init.add_argument("--base", default="HEAD")
-    init.add_argument("--plan", type=Path, required=True)
-    for action in ("auto", "do"):
-        auto = subs.add_parser(action)
-        auto.add_argument("--hours", type=float, required=True)
-        auto.add_argument("--allow", action="append", required=True)
-        auto.add_argument("--correct-once", action="store_true")
-        auto.add_argument("--draft", action="store_true")
-        auto.add_argument("--target", required=True)
-        if action == "do":
-            auto.add_argument("--objective", required=True)
-            auto.add_argument("--image", required=True)
-            auto.add_argument("--volume", required=True)
-    subs.add_parser("status")
-    subs.add_parser("recover")
-    subs.add_parser("reconcile-pr").add_argument("--confirm-absent", action="store_true", required=True)
-    subs.add_parser("archive", help="Move this epic aside and allow planning a new revision")
-    approve = subs.add_parser("approve")
-    approve.add_argument("id")
-    approve.add_argument("--simple", action="store_true")
-    approve.add_argument("--reuse", action="store_true")
-    approve.add_argument("--interactive", action="store_true")
-    approve.add_argument("--volume", required=True)
-    run = subs.add_parser("dispatch")
-    run.add_argument("--jobs", type=int)
-    run.add_argument("--retries", type=int)
-    subs.add_parser("review").add_argument("ids", nargs="+")
-    accept = subs.add_parser("accept")
-    accept.add_argument("id")
-    accept.add_argument("--patch-sha256", required=True)
-    reject = subs.add_parser("reject")
-    reject.add_argument("id")
-    reject.add_argument("--reason", required=True)
-    subs.add_parser("publish").add_argument("--approved-head", required=True)
-    args = parser.parse_args()
-    if not re.fullmatch(r"[a-zA-Z0-9_-]+/[a-zA-Z0-9_.-]+", args.github) or args.epic < 1:
-        parser.error("Provide a GitHub repository and positive epic number")
-    args.github = args.github.lower()
+def start_objective(root, args, policy):
+    if not args.objective.strip():
+        raise ValueError("Provide a nonempty objective")
+    title = args.title if args.title is not None else f"Implement local objective {args.epic}"
+    if not title.strip() or len(title) > 120 or not title.isprintable():
+        raise ValueError("Supply a printable public title up to 120 characters")
+    if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.-]+", args.volume):
+        raise ValueError("Invalid login volume")
+    plan = argparse.Namespace(**vars(args), repo=Path.cwd(), base="refs/heads/" + args.target,
+                              model=None, reasoning_effort=None, from_issues=False)
+    task = dict(id="objective", title=title,
+                scope=args.objective + "\nOnly change these files: " + json.dumps(args.allow),
+                acceptance="Meet the objective within scope. Leave sensitive decisions to humans.",
+                verification="Pass the pinned project verifier and preserve regression coverage.")
+    options = argparse.Namespace(id="objective", simple=args.simple, volume=args.volume,
+                                 reuse=False, interactive=False)
+    initialize(plan, root, policy, objective=task, authorization=options)
+
+
+def main(policy=DEFAULT, argv=None):
+    args = workflow_cli.parse(argv)
     key = f"workflow:{args.github}:{args.epic}"
     try:
         root = state_dir() / digest(key.encode())
@@ -701,26 +679,9 @@ def main(policy=DEFAULT):
                 session = uuid.uuid4().hex
                 with autonomy.deadline(args.hours, autonomy.cancel_path(root, session)) as until:
                     if args.action == "do":
-                        if not args.objective.strip():
-                            raise ValueError("Provide a nonempty objective")
-                        args.repo = Path.cwd()
-                        args.base = "refs/heads/" + args.target
-                        args.model = args.reasoning_effort = args.tokens = None
-                        args.from_issues = args.simple = args.reuse = args.interactive = False
-                        args.id = "objective"
-                        with tempfile.TemporaryDirectory(dir=root.parent) as tmp:
-                            args.plan = Path(tmp) / "plan.json"
-                            save(args.plan, [dict(id=args.id, title=f"Implement local objective {args.epic}",
-                                 scope=args.objective + "\nOnly change these files: " + json.dumps(args.allow),
-                                 acceptance="Meet the objective within scope. Leave sensitive decisions to humans.",
-                                 verification="Pass the pinned project verifier and preserve regression coverage.")])
-                            initialize(args, root, policy)
-                        state = load_state(path, args.github, args.epic)
-                        state["local_objective"] = True
-                        approve_task(root, state, state["tasks"][args.id], args, policy)
-                        save(path, state)
-                    else:
-                        state = load_state(path, args.github, args.epic)
+                        start_objective(root, args, policy)
+                        print(f"Local epic {args.epic} · aura watch {args.epic}", flush=True)
+                    state = load_state(path, args.github, args.epic)
                     if (state.get("policy") != "default" or state.get("operator_flags") != []
                             or state["github"] != args.github or state["epic"] != args.epic):
                         raise ValueError("Incompatible autonomous plan")
@@ -772,7 +733,7 @@ def main(policy=DEFAULT):
                     integrate(root, state, args.id, task, args.patch_sha256, policy, lease=lease)
             persist()
     except (OSError, ValueError, KeyError, EOFError, subprocess.SubprocessError) as error:
-        parser.exit(1, f"Workflow failed: {error}\n")
+        raise SystemExit(f"Workflow failed: {error}") from None
 
 
 if __name__ == "__main__":

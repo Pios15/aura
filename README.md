@@ -35,14 +35,14 @@ access and available quota separately before leaving a job unattended.
 
 ## Run one objective
 
-Experimental on the default policy. Use a fresh local epic number and the
-exact repository-relative files that may change. The example keeps all
+Experimental on the default policy. List the exact repository-relative
+files that may change. AURA prints a local epic number. The example keeps all
 commits private and runs from the committed local target branch.
 
 ```sh
 aura do "Document the parser's empty input behavior" \
-  --epic 42 --hours 1 --allow docs/parser.md
-aura status 42 --json
+  --hours 1 --allow docs/parser.md --simple
+aura list
 ```
 
 To explicitly authorize pushing a feature branch and opening a draft PR,

@@ -16,8 +16,15 @@ aura do "Handle empty parser input and add a regression test" \
 
 This invocation authorizes one new assignment from the configured local
 target branch, private integration and the specified optional actions.
-Choose a unique positive epic ID in the project's state namespace. No
-GitHub issue is created. AURA will refuse to replace an existing plan.
+Omit `--epic` to allocate a local ID automatically. `aura list` shows
+the project's unarchived epics, including automatically allocated IDs.
+Neither command creates a GitHub issue. AURA refuses to overwrite a plan.
+
+Use `--simple` for the project's economical profile and `--slot 2` to use
+the second login. `--tokens N` can tighten the Operator threshold for
+a new objective. It cannot stop a turn already in progress. Supply an
+optional single-line `--title` for the public commit and PR. Otherwise
+the public title describes the local ID without repeating your prompt.
 
 ## An existing plan
 
@@ -47,7 +54,7 @@ authorizing a new invocation.
   to match the plan. GitHub workflows may be triggered by these writes.
   Omitting this flag keeps integration local. A later `auto` invocation can
   authorize draft publication. A historical URL is a receipt only.
-  Local objectives get generic commit and PR titles so the raw objective
+  Local objectives default to generic titles so the raw objective
   stays out of these fields. Always check that permitted files are safe
   to share. For uncertain writes, see [reconciliation](guide.md#durable-epic-workflow).
 - Stage timeouts and Operator budgets still apply. The session duration

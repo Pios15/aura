@@ -165,3 +165,38 @@ def display(root, *, watch=False, interval=2, machine=False):
         if not watch or not data["active"]:
             return
         time.sleep(interval)
+
+
+def list_epics(directory, github, machine=False):
+    """Discover only live project directories, excluding archives and raw evidence."""
+    from runtime import digest
+    epics = []
+    for path in directory.glob("*/state.json"):
+        if len(path.parent.name) != 64 or path.parent.is_symlink() or path.is_symlink():
+            continue
+        try:
+            state = json.loads(path.read_bytes())
+            if state["github"] != github:
+                continue
+            key = f"workflow:{github}:{state['epic']}"
+            if digest(key.encode()) != path.parent.name:
+                continue
+            tasks = list(state["tasks"].values())
+            grants = state.get("grants") or [{}]
+            epics.append(dict(epic=state["epic"], created=state["created"], target=state["target"],
+                              active=autonomy.active(path.parent, grants[-1]), tasks=len(tasks),
+                              integrated=sum(t["state"] == "integrated" for t in tasks),
+                              publication=state.get("publication", {}).get("url")))
+        except (FileNotFoundError, ValueError, KeyError, TypeError):
+            # A concurrent archive or unrelated workflow must not break discovery.
+            continue
+    epics.sort(key=lambda item: item["created"], reverse=True)
+    if machine:
+        print(json.dumps(dict(schema=1, github=github, epics=epics)))
+    elif not epics:
+        print("No current epics for", github)
+    else:
+        for item in epics:
+            activity = "running" if item["active"] else "idle"
+            print(f"{item['epic']}  {activity}  {item['integrated']}/{item['tasks']} integrated"
+                  f"  {item['target']}  {item['publication'] or ''}".rstrip())

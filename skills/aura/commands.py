@@ -3,6 +3,7 @@ import argparse
 import importlib.util
 import json
 from pathlib import Path
+import secrets
 import shutil
 import subprocess
 import sys
@@ -12,6 +13,7 @@ import monitor
 import issues
 import preflight
 import workflow
+import workflow_cli
 from contracts import load_state
 from runtime import digest, image_id, local_docker, project_config, state_dir
 
@@ -67,6 +69,9 @@ def review_options(action, root, state, task_id):
 
 def options(args, project):
     action = args.action
+    if action == "list":
+        monitor.list_epics(state_dir(), project["github"].lower(), args.json)
+        return None
     if action in ("plan", "preview-issues", "publish-issues"):
         flags = ["--plan", args.file]
         if action == "plan":
@@ -87,8 +92,16 @@ def options(args, project):
         if args.draft:
             flags.append("--draft")
         if action == "do":
+            if args.slot < 1:
+                raise ValueError("Choose a positive Operator slot")
             flags.extend(["--objective", args.objective, "--image", project["image"],
-                          "--volume", project["volume_prefix"] + "1"])
+                          "--volume", project["volume_prefix"] + str(args.slot)])
+            if args.simple:
+                flags.append("--simple")
+            if args.tokens is not None:
+                flags.extend(["--tokens", str(args.tokens)])
+            if args.title is not None:
+                flags.extend(["--title", args.title])
         return flags
     if action == "reconcile-pr":
         return ["--confirm-absent"]
@@ -128,17 +141,16 @@ def options(args, project):
 def parse(argv):
     parser = argparse.ArgumentParser(prog="aura")
     subs = parser.add_subparsers(dest="action", required=True)
+    subs.add_parser("list").add_argument("--json", action="store_true")
     for action in ("auto", "do"):
         sub = subs.add_parser(action)
         if action == "do":
             sub.add_argument("objective")
-            sub.add_argument("--epic", type=int, required=True)
+            sub.add_argument("--epic", type=int)
+            sub.add_argument("--slot", type=int, default=1)
         else:
             sub.add_argument("epic", type=int)
-        sub.add_argument("--allow", action="append", required=True, metavar="FILE")
-        sub.add_argument("--hours", type=float, required=True)
-        sub.add_argument("--correct-once", action="store_true")
-        sub.add_argument("--draft", action="store_true")
+        workflow_cli.grant_options(sub, action)
     for name in (*ALIASES, "plan", "approve", "status", "watch", "cancel", "recover", "reconcile-pr", "review", "accept", "reject",
                  "publish", "archive", *ROLE_ACTIONS):
         sub = subs.add_parser(name)
@@ -169,6 +181,8 @@ def parse(argv):
             sub.add_argument("reason")
     args = parser.parse_args(argv)
     args.action = ALIASES.get(args.action, args.action)
+    if args.action == "do" and args.epic is None:
+        args.epic = 10000000 + secrets.randbelow(90000000)
     if getattr(args, "epic", 1) < 1:
         parser.error("Use a positive epic number")
     return args
@@ -206,12 +220,11 @@ def main(argv):
         if args.action in ROLE_ACTIONS:
             return subprocess.call([sys.executable, "-B", str(directory / "session.py"), args.action, *flags])
         if args.action in ISSUE_ACTIONS:
-            sys.argv = ["aura", "--repo", project["github"], "--epic", str(args.epic),
-                        *flags, *ISSUE_ACTIONS[args.action]]
-            return issues.main()
+            return issues.main(argv=["--repo", project["github"], "--epic", str(args.epic),
+                                     *flags, *ISSUE_ACTIONS[args.action]])
         if args.action == "plan":
             flags.extend(["--target", project["target"], "--base", project["target"], "--from-issues"])
-        sys.argv = ["aura", "--github", project["github"], "--epic", str(args.epic), args.action, *flags]
-        return workflow.main()
+        return workflow.main(argv=["--github", project["github"], "--epic", str(args.epic),
+                                   args.action, *flags])
     except (OSError, KeyError, ValueError, subprocess.SubprocessError, EOFError) as error:
         sys.exit(f"AURA: {error}")

@@ -219,3 +219,36 @@ esac
         self.assertNotEqual(latest["session"]["id"], data["session"]["id"])
         self.assertEqual(latest["tasks"]["objective"]["attempts"], 1)
         self.assertEqual(latest["tasks"]["objective"]["state"], "integrated")
+
+    def test_do_allocates_local_id_and_list_filters_projects_and_archives(self):
+        self.assertEqual(self.aura("install").returncode, 0)
+        subprocess.run(["git", "branch", "-M", "main"], cwd=self.repo, check=True, env=self.env)
+        args = ["do", "private text", "--hours", "1", "--allow", "result", "--simple",
+                "--title", "docs: update the result", "--slot", "2", "--tokens", "1234"]
+        result = self.aura(*args)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        listing = self.aura("list", "--json")
+        self.assertNotIn("private text", listing.stdout)
+        item, = json.loads(listing.stdout)["epics"]
+        self.assertEqual(item["integrated"], 1)
+        epic = str(item["epic"])
+        self.assertIn("aura watch " + epic, result.stdout)
+        state_dir = self.root / "state/aura"
+        root = state_dir / digest(("workflow:owner/project:" + epic).encode())
+        state = json.loads((root / "state.json").read_bytes())
+        self.assertEqual(state["public_title"], "docs: update the result")
+        self.assertEqual(state["tasks"]["objective"]["volume"], "test-2")
+        self.assertEqual(state["tasks"]["objective"]["worker"], state["simple_operator"])
+        self.assertEqual(state["limits"]["tokens_per_epic"], 1234)
+        other = state_dir / digest(b"workflow:other/project:777")
+        other.mkdir()
+        (other / "state.json").write_text(json.dumps(dict(state, github="other/project", epic=777)))
+        self.assertEqual(self.aura("archive", epic).returncode, 0)
+        self.assertEqual(json.loads(self.aura("list", "--json").stdout)["epics"], [])
+
+    def test_invalid_do_does_not_leave_a_partial_plan(self):
+        self.assertEqual(self.aura("install").returncode, 0)
+        for option in (["--slot", "0"], ["--title", "one\ntwo"], ["--tokens", "0"]):
+            result = self.aura("do", "private", "--hours", "1", "--allow", "result", *option)
+            self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(json.loads(self.aura("list", "--json").stdout)["epics"], [])

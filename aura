@@ -22,7 +22,7 @@ HELP = """AURA · run from the project root
   aura update [VERSION]      Lock the latest main or a version tag
   aura rollback              Restore the previous lock
 
-  aura do 'OBJECTIVE' --epic 42 --hours 4 --allow FILE [--draft]
+  aura do 'OBJECTIVE' --hours 4 --allow FILE [--simple] [--draft]
   aura auto 42 --hours 4 --allow FILE [--correct-once] [--draft]
                              Run approved work under the default policy
 
@@ -31,6 +31,7 @@ HELP = """AURA · run from the project root
   aura plan 42               Plan assignments (optional --tokens 500000)
   aura approve 42 TASK       Approve execution [--simple] [--slot 2] [--reuse]
   aura run 42                Run approved assignments
+  aura list [--json]         List current epics for this project
   aura status 42 [--json]    Show assignment progress
   aura watch 42 [--json]     Follow an active autonomous session
   aura cancel 42             Request cancellation of the current grant

@@ -123,7 +123,7 @@ def publish(repo, epic, plan, api=github, journal=None, link=False):
         print(issue["html_url"], flush=True)
 
 
-def main(*, render_issues=requests):
+def main(*, render_issues=requests, argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--repo", required=True)
     parser.add_argument("--epic", required=True, type=int)
@@ -134,7 +134,7 @@ def main(*, render_issues=requests):
     resolution = parser.add_mutually_exclusive_group()
     resolution.add_argument("--adopt", type=int, metavar="ISSUE")
     resolution.add_argument("--confirm-absent", action="store_true")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     if (args.reconcile is not None) != (args.adopt is not None or args.confirm_absent):
         parser.error("--reconcile requires either --adopt ISSUE or --confirm-absent")
     if args.adopt is not None and args.adopt < 1:
