@@ -1,14 +1,20 @@
 # AURA development status
 
 The Coordinator and Reviewer skills support project setup, bounded plans,
-evidence-based review and explicit publication approval. Six Python helpers
+evidence-based review and explicit publication approval. The Python helpers
 implement offline intake, issue creation and native links, pinned worker and
 verification containers, bounded parallel batches, and a durable epic workflow.
 
 The durable workflow records plan, execution, review and publication decisions.
 It schedules ready assignments in waves, detects stale issue revisions, retains
 attempts, and requires verified combined commits before releasing dependent work.
-The README describes interruption recovery, overlap handling and PR publication.
+The [guide](docs/guide.md) covers interruption recovery and PR publication.
+
+The experimental [unattended workflow](docs/autonomy.md) processes scoped
+work serially under the default policy. It requires a fresh recorded review
+before integration and can publish a draft PR under an explicit grant.
+Before a stable release, validate container cleanup, live provider behavior,
+interrupted publication and custom policy support on independent projects.
 
 Offline regressions exercise intake, duplicate dispatch, failed verification,
 dependency release, changed issue revisions and publication reconciliation.

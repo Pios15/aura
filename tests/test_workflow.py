@@ -36,11 +36,19 @@ class WorkflowTests(Fixture):
                 self.flow("dispatch")
             task = self.status()["tasks"][key]
             result = json.loads((root / task["runs"][-1] / "result.json").read_text())
+            self.flow("accept", key, "--patch-sha256", result["patch_sha256"], ok=False)
+            self.flow("review", key)
             self.flow("accept", key, "--patch-sha256", result["patch_sha256"])
         state = self.status()
         self.assertEqual(state["tasks"]["second"]["run_base"], state["tasks"]["first"]["commit"])
         self.assertEqual(state["tasks"]["second"]["commit"], state["head"])
         self.assertFalse((self.repo / "result").exists())
+
+    def enter_review_mocks(self, patch, candidate):
+        for mock in (patch("workflow.reviews.candidate", return_value=(candidate, b"")),
+                     patch("workflow.reviews.require_review")):
+            mock.start()
+            self.addCleanup(mock.stop)
 
     def test_revision_and_publication_recovery(self):
         from unittest.mock import patch
@@ -53,8 +61,19 @@ class WorkflowTests(Fixture):
         issue = dict(id=14, updated_at="today", title="Task", body="body", state="open")
         with patch("workflow.github", return_value=issue), self.assertRaises(ValueError):
             current(task, state)
-        task["issue"] = None
-        pr = dict(html_url="https://example.invalid/pr/1", head={"sha":head}, state="open")
+        task.update(issue=None, title="Task", body="body")
+        repo = dict(full_name="owner/project")
+        pr = dict(html_url="https://example.invalid/pr/1", state="open", base=dict(ref="main", repo=repo),
+                  head=dict(sha=head, ref="aura/epic-8-" + head[:12], repo=repo))
+        task["reviewed_patch"] = "fixture"
+        from types import SimpleNamespace
+        candidate = SimpleNamespace(patch_sha256="fixture")
+        self.enter_review_mocks(patch, candidate)
+        with patch("workflow.git", return_value=(state["base"] + " refs/heads/main").encode()), \
+                patch("workflow.github", side_effect=[[], dict(pr, head=dict(pr["head"], sha="other"))]), \
+                self.assertRaises(ValueError):
+            publish(self.root, state, head)
+        self.assertNotIn("url", state["publication"])
         with patch("workflow.git", return_value=b"other refs/heads/main"), self.assertRaises(ValueError):
             publish(self.root, state, head)
         with patch("workflow.git", return_value=(state["base"] + " refs/heads/main").encode()), \
@@ -74,6 +93,8 @@ class WorkflowTests(Fixture):
         for key in ("one", "two"):
             self.flow("approve", key, "--volume", key + "-vol")
         self.flow("dispatch", "--jobs", "2")
+        self.flow("review", "one", "one", ok=False)
+        self.flow("review", "one", "two")
         for key in ("one", "two"):
             task = self.status()["tasks"][key]
             result = json.loads((root / task["runs"][0] / "result.json").read_text())
@@ -89,7 +110,7 @@ class WorkflowTests(Fixture):
         plan = self.root / "plan.json"
         plan.write_text(json.dumps([task]))
         root = Path(self.flow("plan", "--plan", plan, "--image", "fixture", "--target", "main"))
-        self.tool("docker", DOCKER.replace("    run)", '''    run)
+        self.tool("docker", DOCKER.replace("    create)", '''    create)
         if [ ! -f "$HOME/once" ]; then touch "$HOME/once"; exit 125; fi'''))
         self.flow("approve", "fixture", "--volume", "my-volume")
         self.flow("dispatch", "--retries", "1")
@@ -153,6 +174,7 @@ echo '{"type":"turn.completed","usage":{"input_tokens":10,"cached_input_tokens":
         self.assertEqual(report["reference_sha256"], task["reuse"]["sha256"])
         self.assertIn("fix", (self.root / "prompt").read_text())
         self.assertIn("+original\n+revised", (run / "changes.patch").read_text())
+        self.flow("review", "docs")
         self.flow("accept", "docs", "--patch-sha256", report["patch_sha256"])
         self.assertEqual(self.status()["tasks"]["docs"]["state"], "integrated")
 
@@ -193,3 +215,127 @@ echo '{"type":"turn.completed","usage":{"input_tokens":10,"cached_input_tokens":
         (root / "state.json").write_text(json.dumps(state))
         self.flow("dispatch", ok=False)
         self.assertEqual(self.status()["tasks"]["docs"]["runs"], [])
+
+    def test_ambiguous_exit_never_relaunches_operator(self):
+        import subprocess
+        from pathlib import Path
+        for stage, code in (("verify", 75), ("verify", 125), ("operator", 125)):
+            with self.subTest(stage=stage, code=code):
+                verifier = self.repo / ".aura/verify.sh"
+                verifier.write_text(f"exit {code if stage == 'verify' else 0}\n")
+                subprocess.run(["git", "-c", "user.name=Test", "-c", "user.email=t@example.org",
+                                "commit", "-qam", "test"], cwd=self.repo, check=True, env=self.env)
+                self.tool("codex", '#!/bin/sh\necho call >> "$HOME/calls"\ntouch result\n'
+                          + f"exit {code if stage == 'operator' else 0}\n")
+                plan = self.root / "plan.json"
+                plan.write_text(json.dumps([dict(id="one", title="A", scope="B",
+                                                 acceptance="C", verification="D")]))
+                root = Path(self.flow("plan", "--plan", plan, "--image", "fixture", "--target", "main"))
+                self.flow("approve", "one", "--volume", "test-vol")
+                self.flow("dispatch", "--retries", "2", ok=False)
+                task = self.status()["tasks"]["one"]
+                self.assertEqual(len(task["runs"]), 1)
+                self.assertEqual((self.root / "calls").read_text(), "call\n")
+                (self.root / "calls").unlink()
+                run = root / task["runs"][0]
+                report = json.loads((run / "result.json").read_bytes())
+                self.assertEqual(report["exit_code"], code)
+                if stage == "verify":
+                    self.assertEqual(report["status"], "verification_failed")
+                    self.assertTrue((run / "changes.patch").exists())
+                self.flow("archive")
+
+    def test_invalid_or_stale_reviews_fail_closed(self):
+        root = self.efficiency_plan()
+        self.flow("approve", "docs", "--volume", "test")
+        self.flow("dispatch")
+        run = root / self.status()["tasks"]["docs"]["runs"][0]
+        report = run / "result.json"
+        args = ("accept", "docs", "--patch-sha256", json.loads(report.read_bytes())["patch_sha256"])
+        self.env["WRONG_HASH"] = "wrong"
+        self.flow("review", "docs", ok=False)
+        self.flow(*args, ok=False)
+        del self.env["WRONG_HASH"]
+        self.env["VERDICT_docs"] = "changes_requested"
+        self.flow("review", "docs", ok=False)
+        self.flow(*args, ok=False)
+        del self.env["VERDICT_docs"]
+        self.flow("review", "docs")
+        log = run / "verify.log"
+        original = log.read_bytes()
+        log.write_bytes(b"other")
+        self.flow(*args, ok=False)
+        log.write_bytes(original)
+        report.write_bytes(report.read_bytes() + b"\n")
+        self.flow(*args, ok=False)
+
+    def test_auto_parks_blocked_work_and_releases_verified_dependencies(self):
+        plan = self.root / "plan.json"
+        first = dict(id="one", title="one", scope="test", acceptance="test", verification="test")
+        plan.write_text(json.dumps([first, dict(first, id="two", title="two"),
+                                    dict(first, id="three", title="three", depends_on=["two"])]))
+        self.flow("plan", "--plan", plan, "--image", "fixture", "--target", "main")
+        self.tool("codex", '#!/bin/sh\nhead -1 >> result\n')
+        for key in ("one", "two", "three"):
+            self.flow("approve", key, "--volume", "test-vol")
+        self.env["VERDICT_one"] = "blocked"
+        self.flow("auto", "--target", "main", "--hours", 1, "--allow", "result", ok=False)
+        state = self.status()
+        tasks = state["tasks"]
+        self.assertEqual(tasks["one"]["state"], "review")
+        self.assertEqual(tasks["two"]["commit"], tasks["three"]["run_base"])
+        self.assertEqual(tasks["three"]["state"], "integrated")
+        self.assertNotIn("publication", state)
+
+    def test_auto_denies_out_of_scope_and_invalid_grants(self):
+        self.efficiency_plan()
+        self.flow("approve", "docs", "--volume", "test")
+        for hours, path in (("nan", "result"), ("0", "result"), ("1", ".aura/verify.sh")):
+            self.flow("auto", "--target", "main", "--hours", hours, "--allow", path, ok=False)
+        self.assertFalse(self.status()["tasks"]["docs"]["runs"])
+        self.flow("auto", "--target", "main", "--hours", 1, "--allow", "other", ok=False)
+        state = self.status()
+        self.assertEqual(state["head"], state["base"])
+        self.assertIn("outside", state["tasks"]["docs"]["blocked"])
+        self.assertFalse(state["tasks"]["docs"].get("reviews"))
+
+    def test_auto_correction_bounded_and_reviewed_again(self):
+        self.efficiency_plan()
+        self.flow("approve", "docs", "--volume", "test")
+        self.env["VERDICT_docs"] = "changes_requested"
+        self.flow("auto", "--target", "main", "--hours", 1, "--allow", "result",
+                  "--correct-once", ok=False)
+        task = self.status()["tasks"]["docs"]
+        self.assertEqual(len(task["runs"]), 2)
+        self.assertEqual(len(task["reviews"]), 2)
+        self.assertEqual(task["state"], "review")
+        self.assertIn("Fixture review", (self.root / "prompt").read_text())
+
+    def test_expiry_prevents_launch(self):
+        self.efficiency_plan()
+        self.flow("approve", "docs", "--volume", "test")
+        self.flow("auto", "--target", "main", "--hours", "0.000000001", "--allow", "result", ok=False)
+        self.assertFalse((self.root / "prompt").exists())
+        self.assertNotIn("publication", self.status())
+
+    def test_expired_coordinator_terminates_runner(self):
+        from unittest.mock import patch, call
+        from workflow import run_child
+        from autonomy import Expired
+        with patch("workflow.subprocess.Popen") as popen:
+            child = popen.return_value.__enter__.return_value
+            child.wait.side_effect = [Expired(), 1]
+            with self.assertRaises(Expired):
+                run_child(["runner"], ())
+            child.terminate.assert_called_once_with()
+            self.assertEqual(child.wait.call_args_list, [call(), call(timeout=35)])
+
+    def test_auto_rejects_sensitive_files_and_modes(self):
+        from autonomy import check_changes, validate_scope
+        for path in ("../escape", "/abs", "LICENSE", ".github/actions.yml", "src/AGENTS.md",
+                     "app/src/AndroidManifest.xml", "build.gradle.kts", "src/*.py"):
+            with self.subTest(path=path), self.assertRaises(ValueError):
+                validate_scope([path])
+        for mode in ("120000", "100755", "160000", "000000"):
+            with self.subTest(mode=mode), self.assertRaises(ValueError):
+                check_changes(f":100644 {mode} a b M\0src/file\0".encode(), ["src/file"])

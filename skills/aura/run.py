@@ -12,6 +12,9 @@ import sys
 import tarfile
 import tempfile
 import uuid
+import time
+
+import autonomy
 
 from runtime import codex_flags, model_options, project_config, role_settings
 from runtime import bounded, claims, digest, image_id, local_docker, output, save
@@ -66,7 +69,15 @@ def token_usage(log):
     return totals if turns else None
 
 
+class LaunchFailed(Exception):
+    """Docker failed to create the container. No start was requested."""
+
+
 def stage(docker, image, tree, pack, files, script, options, streams, args, settings=None):
+    if args.until is not None:
+        args.timeout = min(args.timeout, int(args.until - time.monotonic()))
+        if args.timeout < 1:
+            raise TimeoutError("Insufficient time remaining")
     name = "aura-" + uuid.uuid4().hex
     cmd = [*docker, "run", "--rm", "-i", "--name", name, "--pull=never", "--log-driver=none",
            "--user", "1000:1000", "--cap-drop=ALL", "--security-opt=no-new-privileges",
@@ -82,11 +93,33 @@ def stage(docker, image, tree, pack, files, script, options, streams, args, sett
                 archive.addfile(item, stream)
         payload.seek(0)
         try:
+            if script != VERIFY:
+                # A failed create cannot have executed the Operator. A failed
+                # start/attach is ambiguous, even when its exit code is 125.
+                create = [*docker, "create", *cmd[len(docker) + 1:]]
+                with open(os.devnull, "wb") as discard:
+                    code = bounded(create, subprocess.DEVNULL, discard, streams[1],
+                                   min(30, args.timeout), args.max_bytes)
+                if code:
+                    raise LaunchFailed(code)
+                cmd = [*docker, "start", "-ai", name]
             return bounded(cmd, payload, *streams, args.timeout, args.max_bytes)
         finally:
             # Also remove a running daemon-side container after client cancellation.
             subprocess.run([*docker, "rm", "-f", name], stdout=subprocess.DEVNULL,
                            stderr=subprocess.DEVNULL, timeout=30)
+
+
+def check_scope(git, base, candidate, paths):
+    autonomy.validate_scope(paths)
+    with tempfile.TemporaryDirectory() as tmp:
+        env = dict(os.environ, GIT_INDEX_FILE=str(Path(tmp) / "index"))
+        subprocess.run([*git, "read-tree", base], check=True, env=env)
+        subprocess.run([*git, "apply", "--cached", "--binary", "--", str(candidate)],
+                       check=True, env=env)
+        raw = subprocess.check_output([*git, "diff", "--cached", "--raw", "--no-renames",
+                                       "-z", base, "--"], env=env)
+        autonomy.check_changes(raw, paths)
 
 
 def execute(args):
@@ -184,15 +217,27 @@ def execute(args):
                                     "-c sandbox_workspace_write.network_access=false")
                 work = WORK.format(exec_options=exec_options)
                 partial = dest / "worker-output.partial"
+                report["stage"] = "operator"
+                save(dest / "result.json", report)
                 with partial.open("wb") as patch, (dest / "worker.log").open("wb") as log:
-                    code = stage(docker, image, tree, pack, files,
-                                 work, options, (patch, log), args, settings)
-                if code == 125:
-                    report["status"] = "container_start_failed"
-                    return 75
+                    try:
+                        code = stage(docker, image, tree, pack, files,
+                                     work, options, (patch, log), args, settings)
+                    except LaunchFailed as error:
+                        report.update(status="container_start_failed", stage="operator_create",
+                                      exit_code=error.args[0])
+                        return 75
                 if code:
+                    report.update(status="operator_failed", stage="operator", exit_code=code)
                     raise ValueError(f"Worker exited with status {code}")
                 partial.rename(candidate)
+                if args.allow:
+                    report["patch_sha256"] = digest(candidate.read_bytes())
+                    try:
+                        check_scope(git, base, candidate, args.allow)
+                    except (ValueError, subprocess.SubprocessError):
+                        report.update(status="scope_blocked", stage="scope")
+                        raise
                 if candidate.stat().st_size:
                     changes = subprocess.check_output([*git, "apply", "--numstat", "-z", "--",
                                                        str(candidate)])
@@ -210,14 +255,14 @@ def execute(args):
                 candidate.write_bytes(data)
             with candidate.open("rb") as patch, (dest / "verify.log").open("wb") as log:
                 report["patch_sha256"] = digest(patch.read())
+                report["stage"] = "verification"
+                save(dest / "result.json", report)
                 code = stage(docker, image, tree, pack,
                              [("candidate", patch), ("approved-verify.sh", io.BytesIO(verifier))],
                              VERIFY, [], (log, log), args)
-            if code == 125:
-                report["status"] = "container_start_failed"
-                return 75
-            report["status"] = "passed" if code == 0 else "verification_failed"
-            return code
+            report.update(status="passed" if code == 0 else "verification_failed",
+                          stage="verification", exit_code=code)
+            return int(bool(code))
         finally:
             if (dest / "worker.log").is_file():
                 report["usage"] = token_usage(dest / "worker.log")
@@ -247,6 +292,8 @@ def main():
     inputs.add_argument("--task", type=Path)
     inputs.add_argument("--verify-patch", type=Path)
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--allow", action="append")
+    parser.add_argument("--until", type=float)
     parser.add_argument("--timeout", type=int, default=3600)
     parser.add_argument("--max-bytes", type=int, default=128 * 1024 * 1024)
     args = parser.parse_args()
@@ -258,6 +305,13 @@ def main():
         raise KeyboardInterrupt
     signal.signal(signal.SIGTERM, interrupt)
     try:
+        if args.until is not None:
+            seconds = args.until - time.monotonic()
+            if seconds < 1:
+                raise ValueError("Insufficient time remaining")
+            args.timeout = min(args.timeout, int(seconds))
+            with autonomy.deadline(seconds / 3600):
+                return execute(args)
         return execute(args)
     except (OSError, ValueError, subprocess.SubprocessError) as error:
         parser.exit(1, f"Run failed: {error}\n")

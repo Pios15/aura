@@ -1,6 +1,6 @@
 """Plan, dispatch, review, integrate and publish a durable AURA epic."""
 import argparse
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 import json
@@ -10,8 +10,11 @@ import re
 import subprocess
 import sys
 import tempfile
+import time
 import uuid
 
+import autonomy
+import reviews
 from issues import github, requests
 from runtime import LIMIT_DEFAULTS, DISPATCH_DEFAULTS, model_options, project_config, role_settings, worker_flags
 from runtime import claims, digest, image_id, local_docker, output, save, state_dir
@@ -127,7 +130,7 @@ def initialize(args, root, policy=DEFAULT):
         git(repo, "fetch", "-q", "--no-tags", "--", str(args.repo.resolve()), base)
         git(repo, "update-ref", "refs/aura/base", base)
         save(staging / "state.json", dict(github=args.github, epic=args.epic, target=target,
-             base=base, head=base, image=image, worker=worker,
+             base=base, head=base, image=image, worker=worker, reviewer=config["reviewer"],
              simple_operator=config["simple_operator"], dispatch=config["dispatch"],
              policy=policy.name, limits=config["limits"], operator_flags=policy.configure_operator().flags(),
              tasks=records, created=now(), plan_approver=os.getuid()))
@@ -169,7 +172,7 @@ def runner(root, state, base, *args, task=None):
                 "--reference-sha256", seed["sha256"])
     limits = state.get("limits", LIMIT_DEFAULTS)
     flags = state.get("operator_flags", []) if "--task" in args else []
-    return [sys.executable, str(Path(__file__).with_name("run.py")), "--repo",
+    return [sys.executable, "-B", str(Path(__file__).with_name("run.py")), "--repo",
             str(root / "objects.git"), "--base", base, "--policy-base", state["base"],
             "--timeout", str(limits["stage_seconds"]), "--max-bytes", str(limits["max_bytes"]),
             "--image", state["image"], *flags, *worker_flags(worker), *map(str, args)]
@@ -240,6 +243,8 @@ def approve_task(root, state, task, args, policy):
         prompt = f"Approve attempt {len(task['runs']) + 1} for {args.id}? [y/N] "
         if args.interactive and input(prompt).strip().lower() not in ("yes", "y"):
             raise ValueError("Approval cancelled")
+    task.pop("review", None)
+    task.pop("blocked", None)
     task.update(volume=args.volume, approver=os.getuid(), approved=now(), state="approved")
     task["approval"] = approval(state, task, policy)
 
@@ -282,12 +287,28 @@ def reserve_wave(root, state, queue, policy):
     return pending
 
 
-def dispatch(root, state, jobs, retries, save_state, lease, policy=DEFAULT):
+def run_child(cmd, lease):
+    # Allow the runner to clean up its daemon-side container on cancellation.
+    with subprocess.Popen(cmd, pass_fds=lease) as proc:
+        try:
+            return proc.wait()
+        except BaseException:
+            proc.terminate()
+            try:
+                proc.wait(timeout=35)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+            raise
+
+
+def dispatch(root, state, jobs, retries, save_state, lease, policy=DEFAULT, *, only=None, grant=None, until=None):
     if not 1 <= jobs <= 16 or not 0 <= retries <= 5:
         raise ValueError("Use 1–16 jobs and 0–5 retries")
     queue = []
     volumes = set()
     for key, task in state["tasks"].items():
+        if only and key != only:
+            continue
         if task["state"] == "running":
             last = root / task["runs"][-1]
             report = last / "result.json"
@@ -319,19 +340,31 @@ def dispatch(root, state, jobs, retries, save_state, lease, policy=DEFAULT):
             task["runs"].append(destination)
             cmd = runner(root, state, task["run_base"], "--task", taskfile,
                          "--auth-volume", task["volume"], "--output", root / destination, task=task)
+            if grant:
+                cmd.extend(["--until", str(until), "--isolated-codex"])
+                for path in grant["paths"]:
+                    cmd.extend(["--allow", path])
             work.append((key, task, cmd))
         save_state()
         queue = []
         with ThreadPoolExecutor(max_workers=jobs) as pool:
             # Orphaned runner children retain the epic lease until they finish.
             def invoke(cmd):
-                return subprocess.call(cmd, pass_fds=lease)
-            results = pool.map(invoke, [cmd for _, _, cmd in work])
+                return run_child(cmd, lease)
+            results = (map if only else pool.map)(invoke, [cmd for _, _, cmd in work])
             for (key, task, _), code in zip(work, results):
-                if code == 75 and attempt < retries:
+                report = root / task["runs"][-1] / "result.json"
+                result = json.loads(report.read_bytes()) if report.exists() else {}
+                if (code == 75 and attempt < retries and result.get("stage") == "operator_create"
+                        and result.get("status") == "container_start_failed"
+                        and result.get("base") == task["run_base"]
+                        and result.get("input_sha256") == digest(policy.task_bytes(task))
+                        and "patch_sha256" not in result):
                     task["state"] = "approved"
                     queue.append((key, task))
                 else:
+                    if result.get("status") != "passed":
+                        code = code or 1
                     task["state"] = "failed" if code else "review"
                     failed |= bool(code)
                 save_state()
@@ -340,17 +373,43 @@ def dispatch(root, state, jobs, retries, save_state, lease, policy=DEFAULT):
     return int(failed)
 
 
-def integrate(root, state, key, task, approved_hash, policy=DEFAULT):
-    run = root / task["runs"][-1]
-    result = json.loads((run / "result.json").read_text())
-    patch = (run / "changes.patch").read_bytes()
-    if (task["state"] != "review" or result["status"] != "passed"
-            or result.get("requested_worker") != task.get("worker", state.get("worker"))
-            or result.get("reference_sha256") != task.get("reuse", {}).get("sha256")
-            or result["image"] != state["image"] or result["base"] != task["run_base"]
-            or result["policy_base"] != state["base"] or result["input_sha256"] != digest(policy.task_bytes(task))
-            or digest(patch) != approved_hash or result["patch_sha256"] != approved_hash):
+def review_tasks(root, state, keys, policy, persist):
+    candidates = {}
+    for key in keys:
+        task = state["tasks"][key]
+        if key in candidates or task["state"] not in ("review", "integrated"):
+            raise ValueError("Choose distinct verified candidates")
+        current(task, state, policy)
+        ref, _ = reviews.candidate(root, state, task, policy.task_bytes(task))
+        candidates[key] = ref
+    if len({c.base for c in candidates.values()}) != 1:
+        raise ValueError("Review different bases separately")
+    limits = state.get("limits", LIMIT_DEFAULTS)
+    settings = state.get("reviewer") or project_config(Path.cwd())["reviewer"]
+    for key in keys:
+        task = state["tasks"][key]
+        task.pop("review", None)
+        task["stage"] = "independent_review"
+    persist()
+    try:
+        records = reviews.review(root, candidates, settings, limits["stage_seconds"], limits["max_bytes"])
+        for key, record in records.items():
+            task = state["tasks"][key]
+            record["time"] = now()
+            task["review"] = record
+            task.setdefault("reviews", []).append(record)
+            print(key, record["verdict"], ascii(record["findings"]), flush=True)
+    finally:
+        for key in keys:
+            state["tasks"][key].pop("stage", None)
+        persist()
+
+
+def integrate(root, state, key, task, approved_hash, policy=DEFAULT, *, grant=None, until=None, lease=()):
+    ref, patch = reviews.candidate(root, state, task, policy.task_bytes(task))
+    if task["state"] != "review" or ref.patch_sha256 != approved_hash:
         raise ValueError("Review approval does not match the successful candidate")
+    reviews.require_review(task, ref)
     current(task, state, policy)
     policy.validate_candidate(root, state, key, task, patch, approved_hash)
     repo = root / "objects.git"
@@ -360,21 +419,38 @@ def integrate(root, state, key, task, approved_hash, policy=DEFAULT):
         if patch:
             git(repo, "apply", "--cached", "--binary", "-", input=patch, env=env)
         tree = git(repo, "write-tree", env=env).decode().strip()
+        if grant:
+            check_scope(repo, state["head"], tree, grant["paths"])
         head = git(repo, "-c", "user.name=AURA", "-c", "user.email=aura@localhost",
                    "commit-tree", tree, "-p", state["head"], "-m", task["title"]).decode().strip()
     # Verify the exact combined commit before making it available to dependents.
     check = root / ("combined-" + uuid.uuid4().hex)
     empty = root / "empty.patch"
     empty.write_bytes(b"")
-    subprocess.run(runner(root, state, head, "--verify-patch", empty, "--output", check), check=True)
+    cmd = runner(root, state, head, "--verify-patch", empty, "--output", check)
+    if grant:
+        cmd.extend(["--until", str(until)])
+    if run_child(cmd, lease):
+        raise ValueError("Combined verification failed")
+    combined = json.loads((check / "result.json").read_bytes())
+    if (combined.get("status") != "passed" or combined.get("base") != head
+            or combined.get("image") != state["image"] or combined.get("policy_base") != state["base"]
+            or combined.get("patch_sha256") != digest(b"")):
+        raise ValueError("Combined verification evidence mismatch")
     git(repo, "update-ref", "refs/aura/integrated/" + key, head)
-    task.update(state="integrated", commit=head, reviewer=os.getuid(), reviewed=now(),
+    task.update(state="integrated", commit=head, accepted_by=os.getuid(), accepted=now(),
+                acceptance_grant=grant["id"] if grant else None,
                 reviewed_patch=approved_hash, combined_check=check.name)
     state["head"] = head
     state.pop("publication", None)
 
 
-def publish(root, state, approved_head, policy=DEFAULT):
+def check_scope(repo, base, head, paths):
+    raw = git(repo, "diff", "--raw", "--no-renames", "-z", base, head, "--")
+    autonomy.check_changes(raw, paths)
+
+
+def publish(root, state, approved_head, policy=DEFAULT, *, draft=False):
     if approved_head != state["head"] or any(t["state"] != "integrated" for t in state["tasks"].values()):
         raise ValueError("Publication requires review and combined verification of every assignment")
     if state.get("publication", {}).get("url"):
@@ -390,8 +466,16 @@ def publish(root, state, approved_head, policy=DEFAULT):
     if not remote_target or remote_target[0].decode() != state["base"]:
         raise ValueError("Target branch moved. Replan and verify the updated integration base.")
     policy.before_publish(state, approved_head)
-    state["publication"] = dict(sha=approved_head, approver=os.getuid(), approved=now(), branch=branch)
+    for task in state["tasks"].values():
+        ref, _ = reviews.candidate(root, state, task, policy.task_bytes(task))
+        reviews.require_review(task, ref)
+        if ref.patch_sha256 != task["reviewed_patch"]:
+            raise ValueError("Integrated patch differs from review")
+    state["publication"] = dict(sha=approved_head, approver=os.getuid(), approved=now(),
+                                branch=branch, draft=draft)
     save(root / "state.json", state)
+    if branch == state["target"]:
+        raise ValueError("Refusing to push to the target")
     git(repo, "push", url, approved_head + ":refs/heads/" + branch)
     pulls = f"repos/{slug}/pulls"
     from urllib.parse import urlencode
@@ -399,16 +483,102 @@ def publish(root, state, approved_head, policy=DEFAULT):
     matches = github(pulls + "?" + params)
     if matches:
         pr = matches[0]
-        if pr["head"]["sha"] != approved_head or pr["state"] != "open":
-            raise ValueError("The published branch already has a closed or different PR")
     else:
         references = " ".join(f"#{t['issue']}" for t in state["tasks"].values() if t["issue"])
-        pr = github(pulls, body=dict(title=f"Complete epic #{state['epic']}", head=branch,
-                    base=state["target"], body=f"Epic #{state['epic']}\n\nAssignments {references}"))
+        title = f"Complete epic #{state['epic']}"
+        body = f"Epic #{state['epic']}\n\nAssignments {references}"
+        if state.get("local_objective"):
+            title = state["tasks"]["objective"]["title"]
+            body = "AURA local objective. Independent review and combined verification completed."
+        pr = github(pulls, body=dict(title=title, head=branch, draft=draft,
+                                    base=state["target"], body=body))
+    if (pr["head"]["sha"] != approved_head or pr["state"] != "open"
+            or pr["head"]["ref"] != branch or pr["base"]["ref"] != state["target"]
+            or any(pr[side]["repo"]["full_name"].lower() != slug.lower() for side in ("base", "head"))
+            or len(matches) > 1 or (draft and pr.get("draft") is not True)):
+        raise ValueError("PR does not match approved publication. Reconcile before retrying.")
     state["publication"]["url"] = pr["html_url"]
     for task in state["tasks"].values():
         task["pr"] = pr["html_url"]
     print(pr["html_url"])
+
+
+def autonomous(root, state, args, policy, persist, lease, until):
+    if state["target"] != args.target:
+        raise ValueError("Configured target differs from planned target")
+    tasks = state["tasks"]
+    if any(t["state"] not in ("approved", "review", "integrated", "running") for t in tasks.values()):
+        raise ValueError("Authorize each task first. Failed or rejected work needs fresh approval.")
+    grant = dict(id=uuid.uuid4().hex, uid=os.getuid(), started=now(), hours=args.hours,
+                 github=state["github"], target=state["target"], epic=state["epic"],
+                 paths=args.allow, draft=args.draft, correct_once=args.correct_once, base=state["base"], head=state["head"],
+                 approvals={key: t["approval"] for key, t in tasks.items()})
+    state.setdefault("grants", []).append(grant)
+    persist()
+    repo = root / "objects.git"
+    for key, task in tasks.items():
+        if time.monotonic() >= until:
+            raise autonomy.Expired()
+        task.pop("blocked", None)
+        if task["state"] == "integrated":
+            continue
+        if any(tasks[dep]["state"] != "integrated" for dep in task["depends"]):
+            task["blocked"] = "Waiting for prerequisites"
+            persist()
+            continue
+        try:
+            if task["approval"] != approval(state, task, policy):
+                raise ValueError("Execution approval changed")
+            for attempt in range(2 if args.correct_once else 1):
+                if task["state"] in ("approved", "running"):
+                    print(key, "dispatch", flush=True)
+                    dispatch(root, state, 1, 0, persist, lease, policy, only=key, grant=grant, until=until)
+                if task["state"] == "failed":
+                    report = root / task["runs"][-1] / "result.json"
+                    if report.exists() and json.loads(report.read_bytes()).get("status") == "scope_blocked":
+                        raise ValueError("Candidate outside authorized scope")
+                if task["state"] != "review":
+                    raise ValueError("Execution incomplete. Inspect run evidence.")
+                if not task.get("review"):
+                    review_tasks(root, state, [key], policy, persist)
+                record = task["review"]
+                if record["verdict"] != "changes_requested" or attempt or not args.correct_once:
+                    break
+                ref, _ = reviews.candidate(root, state, task, policy.task_bytes(task))
+                if record["candidate"] != asdict(ref) or ref.base != state["head"]:
+                    raise ValueError("Stale correction request")
+                # Prepare on a copy so a veto leaves the prior review intact.
+                revised = dict(task, state="rejected", reason=record["findings"])
+                options = argparse.Namespace(volume=task["volume"], simple="worker" in task,
+                                             reuse=True, interactive=False, id=key)
+                approve_task(root, state, revised, options, policy)
+                task.update(revised)
+                task.pop("review", None)
+                grant.setdefault("corrections", {})[key] = task["approval"]
+                persist()
+            if record["verdict"] != "approved":
+                raise ValueError("Reviewer " + record["verdict"])
+            task["stage"] = "combined_verification"
+            persist()
+            integrate(root, state, key, task, record["candidate"]["patch_sha256"], policy,
+                      grant=grant, until=until, lease=lease)
+            print(key, "integrated", flush=True)
+        except (OSError, ValueError, subprocess.SubprocessError) as error:
+            task["blocked"] = str(error)
+            print(key, "blocked", ascii(str(error)), flush=True)
+        finally:
+            task.pop("stage", None)
+            persist()
+    if any(t["state"] != "integrated" for t in tasks.values()):
+        raise ValueError("Some assignments need attention. Publication withheld.")
+    if args.draft:
+        for task in tasks.values():
+            check_scope(repo, task["commit"] + "^", task["commit"], args.allow)
+        check_scope(repo, state["base"], state["head"], args.allow)
+        publish(root, state, state["head"], policy, draft=True)
+    grant["completed"] = now()
+    persist()
+    return 0
 
 
 def main(policy=DEFAULT):
@@ -425,6 +595,17 @@ def main(policy=DEFAULT):
     init.add_argument("--from-issues", action="store_true", help="Resolve every assignment from linked GitHub issues")
     init.add_argument("--base", default="HEAD")
     init.add_argument("--plan", type=Path, required=True)
+    for action in ("auto", "do"):
+        auto = subs.add_parser(action)
+        auto.add_argument("--hours", type=float, required=True)
+        auto.add_argument("--allow", action="append", required=True)
+        auto.add_argument("--correct-once", action="store_true")
+        auto.add_argument("--draft", action="store_true")
+        auto.add_argument("--target", required=True)
+        if action == "do":
+            auto.add_argument("--objective", required=True)
+            auto.add_argument("--image", required=True)
+            auto.add_argument("--volume", required=True)
     subs.add_parser("status")
     subs.add_parser("archive", help="Move this epic aside and allow planning a new revision")
     approve = subs.add_parser("approve")
@@ -436,6 +617,7 @@ def main(policy=DEFAULT):
     run = subs.add_parser("dispatch")
     run.add_argument("--jobs", type=int)
     run.add_argument("--retries", type=int)
+    subs.add_parser("review").add_argument("ids", nargs="+")
     accept = subs.add_parser("accept")
     accept.add_argument("id")
     accept.add_argument("--patch-sha256", required=True)
@@ -456,6 +638,36 @@ def main(policy=DEFAULT):
                 print(root)
                 return 0
             path = root / "state.json"
+            if args.action in ("auto", "do"):
+                if policy is not DEFAULT:
+                    raise ValueError("Custom policy requires an explicit autonomy integration")
+                autonomy.validate_scope(args.allow)
+                with autonomy.deadline(args.hours) as until:
+                    if args.action == "do":
+                        if not args.objective.strip():
+                            raise ValueError("Provide a nonempty objective")
+                        args.repo = Path.cwd()
+                        args.base = "refs/heads/" + args.target
+                        args.model = args.reasoning_effort = args.tokens = None
+                        args.from_issues = args.simple = args.reuse = args.interactive = False
+                        args.id = "objective"
+                        with tempfile.TemporaryDirectory(dir=root.parent) as tmp:
+                            args.plan = Path(tmp) / "plan.json"
+                            save(args.plan, [dict(id=args.id, title=args.objective.strip().splitlines()[0][:120],
+                                 scope=args.objective + "\nOnly change these files: " + json.dumps(args.allow),
+                                 acceptance="Meet the objective within scope. Leave sensitive decisions to humans.",
+                                 verification="Pass the pinned project verifier and preserve regression coverage.")])
+                            initialize(args, root, policy)
+                        state = json.loads(path.read_text())
+                        state["local_objective"] = True
+                        approve_task(root, state, state["tasks"][args.id], args, policy)
+                        save(path, state)
+                    else:
+                        state = json.loads(path.read_text())
+                    if (state.get("policy") != "default" or state.get("operator_flags") != []
+                            or state["github"] != args.github or state["epic"] != args.epic):
+                        raise ValueError("Incompatible autonomous plan")
+                    return autonomous(root, state, args, policy, lambda: save(path, state), lease, until)
             state = json.loads(path.read_text())
             if args.action not in ("status", "archive") and (
                     state.get("policy", "default") != policy.name or
@@ -487,6 +699,9 @@ def main(policy=DEFAULT):
                 jobs = defaults["jobs"] if args.jobs is None else args.jobs
                 retries = defaults["retries"] if args.retries is None else args.retries
                 return dispatch(root, state, jobs, retries, persist, lease, policy)
+            if args.action == "review":
+                review_tasks(root, state, args.ids, policy, persist)
+                return int(any(state["tasks"][key]["review"]["verdict"] != "approved" for key in args.ids))
             if args.action == "publish":
                 publish(root, state, args.approved_head, policy)
             else:
@@ -498,7 +713,7 @@ def main(policy=DEFAULT):
                         raise ValueError("Expected an assignment awaiting review")
                     task.update(state="rejected", reason=args.reason)
                 else:
-                    integrate(root, state, args.id, task, args.patch_sha256, policy)
+                    integrate(root, state, args.id, task, args.patch_sha256, policy, lease=lease)
             persist()
     except (OSError, ValueError, KeyError, EOFError, subprocess.SubprocessError) as error:
         parser.exit(1, f"Workflow failed: {error}\n")

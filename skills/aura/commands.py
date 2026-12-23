@@ -8,24 +8,33 @@ import subprocess
 import sys
 
 import issues
+import preflight
 import workflow
-from runtime import digest, local_docker, project_config, state_dir
+from runtime import digest, image_id, local_docker, project_config, state_dir
 
 ISSUE_ACTIONS = {"preview-issues": [], "publish-issues": ["--publish"], "reconcile-issues": []}
-WORKFLOW_ACTIONS = ("plan", "approve", "dispatch", "status", "accept", "reject", "archive", "publish")
+WORKFLOW_ACTIONS = ("plan", "approve", "dispatch", "status", "review", "accept", "reject", "archive", "publish")
 ROLE_ACTIONS = ("coordinator", "reviewer")
 ALIASES = {"run": "dispatch", "preview": "preview-issues", "create-issues": "publish-issues"}
 
 
-def doctor(project):
+def doctor(project, argv):
+    parser = argparse.ArgumentParser(prog="aura doctor")
+    parser.add_argument("--full", action="store_true")
+    parser.add_argument("--slot", type=int, action="append")
+    args = parser.parse_args(argv)
+    if args.slot and (not args.full or min(args.slot) < 1):
+        parser.error("Use --full and positive slot numbers")
     project_config(Path.cwd())
     for name in ("git", "gh", "docker", "codex"):
         if not shutil.which(name):
             raise ValueError(f"Missing tool: {name}")
     docker = local_docker()
-    subprocess.run([*docker, "image", "inspect", project["image"]], check=True,
-                   stdout=subprocess.DEVNULL, timeout=30)
+    image = image_id(docker, project["image"])
     print("Project configuration, host tools, rootless Docker and worker image checked.")
+    if args.full:
+        load_adapter(project)
+        preflight.full(project, docker, image, list(dict.fromkeys(args.slot or [1])))
 
 
 def confirm(question):
@@ -42,22 +51,7 @@ def review_options(action, root, state, task_id):
         confirm(f"Publish this reviewed change to {state['github']} targeting {state['target']}?")
         return ["--approved-head", state["head"]]
     if action == "review":
-        ids = [task_id] if isinstance(task_id, str) else task_id
-        if len(set(ids)) != len(ids):
-            raise ValueError("Choose distinct assignments")
-        runs = []
-        bases = set()
-        for key in ids:
-            task = state["tasks"][key]
-            if task["state"] != "review":
-                raise ValueError(f"{key} has no candidate awaiting review")
-            bases.add(task["run_base"])
-            run = root / task["runs"][-1]
-            runs.append(f"{key}: {run / 'assignment.md'} with evidence in {run}")
-        if len(bases) != 1:
-            raise ValueError("Review different bases separately")
-        return [f"Review against {root / 'objects.git'}. Check interactions and report a separate "
-                "verdict and patch SHA-256 per assignment.\n" + "\n".join(runs)]
+        return task_id
     task = state["tasks"][task_id]
     if task["state"] != "review":
         raise ValueError("This assignment has no candidate awaiting review")
@@ -79,6 +73,20 @@ def options(args, project):
             if args.model:
                 flags.extend(["--model", args.model])
         return flags
+    if action in ("auto", "do"):
+        if project.get("adapter"):
+            raise ValueError("This adapter has no autonomous execution contract")
+        flags = ["--hours", str(args.hours), "--target", project["target"]]
+        for path in args.allow:
+            flags.extend(["--allow", path])
+        if args.correct_once:
+            flags.append("--correct-once")
+        if args.draft:
+            flags.append("--draft")
+        if action == "do":
+            flags.extend(["--objective", args.objective, "--image", project["image"],
+                          "--volume", project["volume_prefix"] + "1"])
+        return flags
     if action == "approve":
         if args.slot < 1:
             raise ValueError("Choose a positive Operator slot")
@@ -99,7 +107,17 @@ def options(args, project):
         if action == "status":
             print(f"Epic {args.epic} · {project['github']}")
             for name, task in state["tasks"].items():
-                print(f"{name}  {task['state']}  {len(task['runs'])} attempts")
+                stage = task.get("stage", task["state"])
+                if task["state"] == "running":
+                    report = root / task["runs"][-1] / "result.json"
+                    if report.exists():
+                        stage = json.loads(report.read_bytes()).get("stage", stage)
+                verdict = task.get("review", {}).get("verdict", "")
+                print(f"{name}  {stage}  {len(task['runs'])} attempts  {verdict}")
+                if task.get("blocked"):
+                    print("  Blocked", ascii(task["blocked"]))
+            if state.get("publication", {}).get("url"):
+                print(state["publication"]["url"])
             workflow.show_usage(state)
             return None
         return review_options(action, root, state, getattr(args, "task", None))
@@ -111,6 +129,17 @@ def options(args, project):
 def parse(argv):
     parser = argparse.ArgumentParser(prog="aura")
     subs = parser.add_subparsers(dest="action", required=True)
+    for action in ("auto", "do"):
+        sub = subs.add_parser(action)
+        if action == "do":
+            sub.add_argument("objective")
+            sub.add_argument("--epic", type=int, required=True)
+        else:
+            sub.add_argument("epic", type=int)
+        sub.add_argument("--allow", action="append", required=True, metavar="FILE")
+        sub.add_argument("--hours", type=float, required=True)
+        sub.add_argument("--correct-once", action="store_true")
+        sub.add_argument("--draft", action="store_true")
     for name in (*ALIASES, "plan", "approve", "status", "review", "accept", "reject",
                  "publish", "archive", *ROLE_ACTIONS):
         sub = subs.add_parser(name)
@@ -140,25 +169,28 @@ def parse(argv):
     return args
 
 
+def load_adapter(project):
+    adapter = None
+    if project.get("adapter"):
+        path = Path(project["adapter"]).resolve()
+        sys.path.insert(0, str(path.parent))
+        spec = importlib.util.spec_from_file_location("aura_project_adapter", path)
+        adapter = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(adapter)
+        adapter.prepare_host()
+    return adapter
+
+
 def main(argv):
     try:
         project = json.loads(Path(".aura/project.json").read_text())
-        if argv == ["doctor"]:
-            return doctor(project)
+        if argv[:1] == ["doctor"]:
+            return doctor(project, argv[1:])
         args = parse(argv)
-        adapter = None
-        if project.get("adapter"):
-            path = Path(project["adapter"]).resolve()
-            sys.path.insert(0, str(path.parent))
-            spec = importlib.util.spec_from_file_location("aura_project_adapter", path)
-            adapter = importlib.util.module_from_spec(spec)
-            spec.loader.exec_module(adapter)
-            adapter.prepare_host()
+        adapter = load_adapter(project)
         flags = options(args, project)
         if flags is None:
             return
-        if args.action == "review":
-            args.action = "reviewer"
         if args.action == "approve" and sys.stdin.isatty():
             flags.append("--interactive")
         args.options = flags

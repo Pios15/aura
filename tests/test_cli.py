@@ -62,17 +62,115 @@ class CliTests(Fixture):
         args = parse(["approve", "8", "docs", "--simple", "--reuse"])
         self.assertEqual(options(args, self.project)[-2:], ["--simple", "--reuse"])
 
-    def test_shared_review_requires_distinct_candidates_on_same_base(self):
+    def test_shared_review_forwards_task_ids_to_engine(self):
         state = dict(tasks={key: dict(state="review", runs=[key], run_base="abc")
                             for key in ("one", "two")})
         ids = parse(["review", "8", "one", "two"]).task
-        prompt, = review_options("review", self.root, state, ids)
-        for key in ids:
-            self.assertIn(str(self.root / key / "assignment.md"), prompt)
-        self.assertIn("per assignment", prompt)
-        with self.assertRaises(ValueError):
-            review_options("review", self.root, state, ["one", "one"])
-        for update in (dict(run_base="other"), dict(run_base="abc", state="failed")):
-            state["tasks"]["two"].update(update)
-            with self.assertRaises(ValueError):
-                review_options("review", self.root, state, ids)
+        self.assertEqual(review_options("review", self.root, state, ids), ids)
+
+    def test_locked_do_and_status(self):
+        self.assertEqual(self.aura("install").returncode, 0)
+        import subprocess
+        subprocess.run(["git", "branch", "-M", "main"], cwd=self.repo, check=True, env=self.env)
+        args = ["do", "Create result", "--epic", "77", "--hours", "1", "--allow", "result"]
+        result = self.aura(*args)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("integrated", self.aura("status", "77").stdout)
+        self.assertNotEqual(self.aura(*args).returncode, 0)
+        self.assertFalse((self.repo / "result").exists())
+
+    def test_draft_only_with_explicit_grant(self):
+        import shlex
+        self.assertEqual(self.aura("install").returncode, 0)
+        subprocess.run(["git", "branch", "-M", "main"], cwd=self.repo, check=True, env=self.env)
+        self.tool("git", """#!/bin/sh
+case " $* " in
+  *" ls-remote "*) git rev-parse HEAD; exit;;
+  *" push "*) for arg do last=$arg; done
+    echo "$last" >> "$HOME/pushes"; exit;;
+esac
+exec """ + shlex.quote(shutil.which("git")) + ' "$@"\n')
+        self.tool("gh", """#!/usr/bin/env python3
+from pathlib import Path
+import json, sys
+if "--input" not in sys.argv:
+    print("[]")
+else:
+    req = json.load(sys.stdin)
+    assert req["draft"] is True
+    sha, branch = Path.home().joinpath("pushes").read_text().strip().split(":refs/heads/")
+    assert branch == req["head"]
+    repo = dict(full_name="owner/project")
+    print(json.dumps(dict(head=dict(sha=sha, ref=branch, repo=repo),
+                          base=dict(ref=req["base"], repo=repo), state="open", draft=True,
+                          html_url="https://example.invalid/pr/77")))
+""")
+        args = ["do", "Create result", "--epic", "77", "--hours", "1", "--allow", "result"]
+        result = self.aura(*args)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse((self.root / "pushes").exists())
+        result = self.aura("auto", "77", "--hours", "1", "--allow", "result", "--draft")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("https://example.invalid/pr/77", result.stdout)
+        self.assertEqual(len((self.root / "pushes").read_text().splitlines()), 1)
+
+    def doctor_fixture(self):
+        from test_runner import DOCKER
+        self.tool("gh", "#!/bin/sh\nexit 99\n")
+        self.tool("codex", """#!/bin/sh
+echo private-identifier >&2
+case "$*" in
+    "exec --help") echo '--ephemeral --ignore-user-config --ignore-rules --skip-git-repo-check --output-schema --output-last-message';;
+    "login status") exit 0;;
+    *) exit 99;;
+esac
+""")
+        self.tool("docker", DOCKER.replace("    run)", """    run)
+        echo "$*" >> "$HOME/slots"
+        echo private-identifier >&2
+        case "$*" in *source=test-2,*) exit 11;; esac
+        exit 0;;
+    ignored)"""))
+        subprocess.run(["git", "branch", "-M", "main"], cwd=self.repo, check=True, env=self.env)
+        self.assertEqual(self.aura("install").returncode, 0)
+
+    def test_full_doctor_checks_each_slot_and_redacts_provider_output(self):
+        self.doctor_fixture()
+        self.assertEqual(self.aura("doctor").returncode, 0)
+        self.assertFalse((self.root / "slots").exists())
+        result = self.aura("doctor", "--full", "--slot", "2", "--slot", "1")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Operator slot 2 failed", result.stderr)
+        self.assertIn("Operator slot 1 CLI", result.stdout)
+        self.assertNotIn("private-identifier", result.stdout + result.stderr)
+        flags = (self.root / "slots").read_text()
+        self.assertEqual(flags.count("--network=none"), 2)
+        self.assertEqual(flags.count("target=/codex-home,readonly,volume-nocopy"), 2)
+        result = self.aura("doctor", "--full")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("Unverified", result.stdout)
+
+    def test_full_doctor_respects_adapter_volume_claim(self):
+        from runtime import claims
+        import os
+        self.doctor_fixture()
+        self.project["adapter"] = "policy.py"
+        (self.repo / ".aura/project.json").write_text(json.dumps(self.project))
+        state = self.root / "custom-state"
+        (self.repo / "policy.py").write_text(
+            f"import os\ndef prepare_host(): os.environ['XDG_STATE_HOME'] = {str(state)!r}\n")
+        self.assertEqual(self.aura("install").returncode, 0)
+        with patch.dict(os.environ, XDG_STATE_HOME=str(state)), claims("volume:test-1"):
+            result = self.aura("doctor", "--full")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("claim", result.stderr)
+        self.assertFalse((self.root / "slots").exists())
+
+    def test_doctor_rejects_bad_slots_and_incompatible_reviewer(self):
+        self.doctor_fixture()
+        self.assertNotEqual(self.aura("doctor", "--slot", "1").returncode, 0)
+        self.assertNotEqual(self.aura("doctor", "--full", "--slot", "0").returncode, 0)
+        self.tool("codex", "#!/bin/sh\necho --json\n")
+        result = self.aura("doctor", "--full")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("--output-schema", result.stderr)

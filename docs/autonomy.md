@@ -1,0 +1,91 @@
+# Unattended execution
+
+Experimental. Use a trusted project with the default policy and a working
+Operator volume in slot 1. Custom adapters continue to use guided execution.
+Do not bypass a project's adapter to enable unattended mode. Before
+starting, run [the full local readiness check](guide.md#check-local-readiness)
+for the Operator slots you intend to use.
+
+## One objective
+
+```sh
+aura do "Handle empty parser input and add a regression test" \
+  --epic 42 --hours 4 --allow src/parser.py --allow tests/test_parser.py \
+  --correct-once --draft
+```
+
+This invocation authorizes one new assignment from the configured local
+target branch, private integration and the specified optional actions.
+Choose a unique positive epic ID in the project's state namespace. No
+GitHub issue is created. AURA will refuse to replace an existing plan.
+
+## An existing plan
+
+```sh
+aura auto 43 --hours 4 --allow src/parser.py --allow tests/test_parser.py
+```
+
+Approve the tasks first with the guided workflow. The new grant covers the
+whole epic, including previously integrated changes if publishing. Each
+invocation has its own duration (positive, at most 24 hours), exact allowed
+files and optional actions. It runs in the foreground until work is done,
+blocked or expired. Keep the host awake and the process running. Use
+`aura status 43` in another terminal for stages, attempts, verdicts and
+blockers. Use Ctrl-C to interrupt. Inspect state and remote effects before
+authorizing a new invocation.
+
+- AURA processes one assignment at a time in plan order. A blocked task
+  prevents its dependents and final publication. Other independent tasks
+  can continue. Approved work can run on a newly verified integrated head.
+- `--correct-once` authorizes one additional Operator per task per invocation
+  only for a verified candidate with a changes-requested review on the
+  current base. It reuses the patch and findings, rechecks budgets and
+  requires fresh verification and independent review. Without this option,
+  AURA parks that work. Failed verification never triggers another Operator.
+- `--draft` authorizes a push to the generated feature branch and a draft
+  GitHub PR after all assignments pass. It requires the remote target still
+  to match the plan. GitHub workflows may be triggered by these writes.
+  Omitting this flag keeps integration local. A later `auto` invocation can
+  authorize draft publication. A historical URL is a receipt only.
+- Stage timeouts and Operator budgets still apply. The session duration
+  limits local orchestration. Cleanup can take longer. A remote action
+  already sent can finish after cancellation. Usage is an estimate and
+  excludes host Reviewer sessions. No automatic account or model fallback.
+
+## Trust boundaries
+
+Only list ordinary non-executable files. AURA checks actual Git paths and
+modes before verifying newly generated autonomous patches and again on
+integration and draft publication. It rejects deletions, symlinks, executable
+changes, hidden paths and common control files. These checks constrain
+candidate changes. They do not limit reads or temporary writes inside the
+Operator's isolated workspace. A permitted source file can still affect
+build behavior. The verifier retains the project's Docker networking defaults.
+
+A separate host Codex session runs read-only with no interactive approvals.
+It inspects private evidence and is instructed to block architectural,
+security, permission, dependency and licensing decisions. Model judgment
+can miss semantic risks. Exclude sensitive work and use project-specific
+policy for stronger controls. Trust the host, state owner, image and provider.
+No automatic merges, deployments or permission grants are implemented.
+
+## Review and recovery
+
+Guided and unattended integration require an approved structured verdict
+for the exact run, base, assignment, issue revision, result and patch.
+A successful Reviewer exit alone is insufficient. The host Codex CLI must
+support ephemeral exec with JSON schema and last-message output.
+Interactive reviewer sessions remain available for investigation.
+
+For an older unpublished workflow, run `aura review EPIC TASK` for each
+candidate lacking evidence, including already integrated tasks. Missing
+original evidence requires archival and replanning. Older approval hashes
+are preserved. Do not downgrade a live workflow to helpers that predate
+the review gate.
+
+After interruption, inspect `aura status EPIC`. A new dispatch recovers
+completed results. Failed or interrupted work requires explicit reapproval.
+Inspect changes-requested findings before retrying. If a target or issue
+moved, archive and replan. If publication was interrupted, check the branch
+and PR before rerunning with the same authorized head. A response mismatch
+can mean a write already happened.

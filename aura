@@ -18,9 +18,13 @@ HELP = """AURA · run from the project root
 
   aura install               Prepare the locked project on this host
   aura verify                Check the locked version and helper integrity
-  aura doctor                Check tools and rootless Docker
+  aura doctor [--full] [--slot 1]  Check tools, Docker and optional login readiness
   aura update [VERSION]      Lock the latest main or a version tag
   aura rollback              Restore the previous lock
+
+  aura do 'OBJECTIVE' --epic 42 --hours 4 --allow FILE [--draft]
+  aura auto 42 --hours 4 --allow FILE [--correct-once] [--draft]
+                             Run approved work under the default policy
 
   aura preview 42            Preview assignments from plan.json
   aura create-issues 42      Create the reviewed GitHub issues
@@ -84,7 +88,7 @@ def main(args):
         print(HELP)
         return
     action = args[0]
-    if action in ("install", "verify", "doctor", "rollback") and len(args) != 1:
+    if action in ("install", "verify", "rollback") and len(args) != 1:
         raise ValueError(f"Usage: aura {action}")
     if not (PROJECT / ".aura/verify.sh").is_file():
         raise ValueError("Run from a project root containing .aura/verify.sh")
