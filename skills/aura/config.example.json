@@ -4,6 +4,7 @@
   "operator": {"model": "gpt-6.2-sol", "reasoning_effort": "medium"},
   "reviewer": {"model": "gpt-6.3-astra", "reasoning_effort": "high"},
   "dispatch": {"jobs": 2, "retries": 0},
+  "verification": {"network": "default"},
   "limits": {
     "stage_seconds": 3600, "max_bytes": 134217728,
     "attempts_per_task": 0, "attempts_per_epic": 0, "attempts_per_day": 0,

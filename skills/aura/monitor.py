@@ -101,6 +101,7 @@ def snapshot(root, state, now=None):
     pub = state.get("publication", {})
     return dict(schema=1, reservation_pending=(root / "reservation.json").exists(), github=state["github"], epic=state["epic"], head=state["head"],
                 target=state["target"], session=session, active=active, tasks=tasks,
+                verification_network=state.get("verification_network", "default"),
                 publication=pub.get("url"), publication_pending=bool(pub and not pub.get("url")),
                 usage=usage_summary(state.get("attempts", [])), reviewer_usage=reviewer_usage(state),
                 token_threshold=state.get("limits", {}).get("tokens_per_epic", 0))
@@ -108,6 +109,8 @@ def snapshot(root, state, now=None):
 
 def render(data):
     lines = [f"Epic {data['epic']} · {data['github']} → {data['target']} · {data['head'][:12]}"]
+    if data["verification_network"] == "none":
+        lines.append("Verification network disabled")
     if data["reservation_pending"]:
         lines.append("Reservation pending. If interrupted, run aura recover before dispatch.")
     session = data["session"]

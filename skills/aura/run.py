@@ -100,9 +100,13 @@ def check_scope(git, base, candidate, paths):
 
 def execute(args):
     repo = args.repo.resolve(strict=True)
+    config = project_config(repo)
+    network = args.verification_network or config["verification"]["network"]
+    if config["verification"]["network"] == "none" and network != "none":
+        raise ValueError("Cannot override offline verification")
     settings = None
     if args.task and not args.inherit_worker_config:
-        settings = role_settings(project_config(repo), "operator", args)
+        settings = role_settings(config, "operator", args)
     dest = args.output.resolve()
     if dest.is_relative_to(repo) or min(args.timeout, args.max_bytes) < 1:
         raise ValueError("Use positive limits and a new output directory outside the repository")
@@ -153,7 +157,7 @@ def execute(args):
         dest.mkdir(mode=0o700)
         (dest / "base.txt").write_text(base + "\n")
         report = dict(schema_version=RESULT_VERSION, base=base, tree=tree, policy_base=policy, verifier_sha256=digest(verifier),
-                      image=image, requested_worker=settings, input_sha256=digest(data), operator=os.getuid(), status="running")
+                      image=image, verification_network=network, requested_worker=settings, input_sha256=digest(data), operator=os.getuid(), status="running")
         save(dest / "result.json", report)
         try:
             revisions.write((tree + "\n").encode())
@@ -234,7 +238,7 @@ def execute(args):
                 save(dest / "result.json", report)
                 code = stage(docker, image, tree, pack,
                              [("candidate", patch), ("approved-verify.sh", io.BytesIO(verifier))],
-                             VERIFY, [], (log, log), args)
+                             VERIFY, ["--network=none"] if network == "none" else [], (log, log), args)
             report.update(status="passed" if code == 0 else "verification_failed",
                           stage="verification", exit_code=code)
             return int(bool(code))
@@ -267,6 +271,7 @@ def main():
     inputs.add_argument("--task", type=Path)
     inputs.add_argument("--verify-patch", type=Path)
     parser.add_argument("--verify-sha256")
+    parser.add_argument("--verification-network", choices=("default", "none"))
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--allow", action="append")
     parser.add_argument("--until", type=float)

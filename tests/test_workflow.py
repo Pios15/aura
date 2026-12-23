@@ -420,7 +420,8 @@ echo '{"type":"turn.completed","usage":{"input_tokens":10,"cached_input_tokens":
         self.flow("approve", "docs", "--volume", "test")
         path = root / "state.json"
         original = path.read_bytes()
-        for change in (dict(target="other"), dict(dispatch={"jobs": 1, "retries": 3}),
+        for change in (dict(target="other"), dict(verification_network="none"),
+                       dict(dispatch={"jobs": 1, "retries": 3}),
                        dict(reviewer={"model": "other", "reasoning_effort": "low"})):
             state = json.loads(original)
             state.update(change)

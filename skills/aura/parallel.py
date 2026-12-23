@@ -25,6 +25,7 @@ def main():
     try:
         config = project_config(repo)
         flags = worker_flags(role_settings(config, "operator", args))
+        flags.extend(["--verification-network", config["verification"]["network"]])
     except (OSError, ValueError) as error:
         parser.error(str(error))
     if args.jobs is None:

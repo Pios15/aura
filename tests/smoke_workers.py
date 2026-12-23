@@ -115,8 +115,10 @@ echo ok > worker-result
                 repo = root / language
                 (repo / ".aura").mkdir(parents=True)
                 (repo / filename).write_text(source)
+                (repo / ".aura/config.json").write_text(json.dumps({"verification": {"network": "none"}}))
                 (repo / ".aura/verify.sh").write_text(
                     "set -eu\nif grep -q ' /codex-home ' /proc/self/mountinfo; then exit 1; fi\n"
+                    'test "$(ls /sys/class/net)" = lo\n'
                     "test -f worker-result\n" + check + "\n")
                 for cmd in (["init", "-q"], ["add", "."], ["-c", "user.name=Smoke", "-c",
                              "user.email=smoke@localhost", "commit", "-qm", "fixture"]):

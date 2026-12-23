@@ -224,7 +224,8 @@ integration and draft publication. It rejects deletions, symlinks, executable
 changes, hidden paths and common control files. These checks constrain
 candidate changes. They do not limit reads or temporary writes inside the
 Operator's isolated workspace. A permitted source file can still affect
-build behavior. The verifier retains the project's Docker networking defaults.
+build behavior. Verifiers use Docker's default networking unless the project
+opts into [offline verification](guide.md#offline-verification) before planning.
 
 A separate host Codex session runs read-only with no interactive approvals.
 It inspects private evidence and is instructed to block architectural,

@@ -39,7 +39,8 @@ def _original(root, state, task, assignment, status):
                     reference_sha256=task.get("reuse", {}).get("sha256"), image=state["image"],
                     base=task["run_base"], policy_base=state["base"],
                     input_sha256=digest(assignment), patch_sha256=digest(patch))
-    if (any(result.get(k) != v for k, v in expected.items())
+    if (result.get("verification_network", "default") != state.get("verification_network", "default")
+            or any(result.get(k) != v for k, v in expected.items())
             or (run / "worker-output.partial").exists()
             or (run / "assignment.md").read_bytes() != assignment):
         raise ValueError("Evidence differs from the verified candidate")
@@ -70,7 +71,8 @@ def candidate(root, state, task, assignment):
     expected = dict(status="passed", schema_version=1, base=original.base, image=state["image"],
                     policy_base=state["base"], verifier_sha256=report["verifier_sha256"],
                     input_sha256=original.patch_sha256, patch_sha256=original.patch_sha256)
-    if (any(check.get(k) != v for k, v in expected.items())
+    if (check.get("verification_network", "default") != state.get("verification_network", "default")
+            or any(check.get(k) != v for k, v in expected.items())
             or (directory / "changes.patch").read_bytes() != patch):
         raise ValueError("Reverification failed or evidence changed")
     log = file_digest(directory / "verify.log")

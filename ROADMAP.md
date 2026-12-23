@@ -55,8 +55,8 @@ thresholds and optional draft PRs.
 3. Define an explicit opt-in contract for project adapters. Preserve their
    issue validation, file restrictions, verifier and publication vetoes.
    Keep adapters in guided mode until they pass the same contract tests.
-4. Specify network and credential profiles consistent with real project builds.
-   Container isolation currently permits Docker's default networking. Exact
+4. Validate [offline verification](docs/guide.md#offline-verification) with
+   real builds and document Operator credential and network profiles. Exact
    file limits constrain the candidate patch. They cannot establish semantic
    safety or prevent all effects of a permitted code change.
 

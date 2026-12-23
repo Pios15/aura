@@ -141,6 +141,7 @@ def initialize(args, root, policy=DEFAULT, *, local=None):
         git(repo, "update-ref", "refs/aura/base", base)
         state = dict(schema_version=STATE_VERSION, github=args.github, epic=args.epic, target=target,
              base=base, head=base, image=image, worker=worker, reviewer=config["reviewer"],
+             verification_network=config["verification"]["network"],
              simple_operator=config["simple_operator"], dispatch=config["dispatch"],
              policy=policy.name, limits=config["limits"], operator_flags=policy.configure_operator().flags(),
              tasks=records, created=now(), plan_approver=os.getuid())
@@ -181,6 +182,8 @@ def approval(state, task, policy=DEFAULT):
         fields.append([task.get("worker"), task.get("reuse")])
     if state.get("schema_version") == STATE_VERSION:
         fields.extend([STATE_VERSION, task["id"], state["target"], state["reviewer"], state["dispatch"]])
+    if "verification_network" in state:
+        fields.append({"verification_network": state["verification_network"]})
     if "allowed_files" in task:
         fields.append({"allowed_files": task["allowed_files"]})
     if "grant_required" in task:
@@ -200,7 +203,8 @@ def runner(root, state, base, *args, task=None):
     return [sys.executable, "-B", str(Path(__file__).with_name("run.py")), "--repo",
             str(root / "objects.git"), "--base", base, "--policy-base", state["base"],
             "--timeout", str(limits["stage_seconds"]), "--max-bytes", str(limits["max_bytes"]),
-            "--image", state["image"], *flags, *worker_flags(worker), *map(str, args)]
+            "--image", state["image"], "--verification-network", state.get("verification_network", "default"),
+            *flags, *worker_flags(worker), *map(str, args)]
 
 
 def show_usage(state):
@@ -519,6 +523,7 @@ def verify_combined(root, state, head, directory):
     combined = read_result(raw)
     if (combined.get("status") != "passed" or combined.get("base") != head
             or combined.get("image") != state["image"] or combined.get("policy_base") != state["base"]
+            or combined.get("verification_network", "default") != state.get("verification_network", "default")
             or combined.get("input_sha256") != digest(b"") or combined.get("patch_sha256") != digest(b"")):
         raise ValueError("Combined verification evidence mismatch")
     return digest(raw)
@@ -617,7 +622,8 @@ def validate_integration(root, state, policy):
         head = info[1]
     if head != state["base"]:
         raise ValueError("Integration history does not start at the pinned base")
-    return dict(schema=1, base=head, head=state["head"], integrations=history[::-1])
+    return dict(schema=1, base=head, head=state["head"], integrations=history[::-1],
+                verification_network=state.get("verification_network", "default"))
 
 
 def autonomous(root, state, args, policy, persist, lease, until, session):

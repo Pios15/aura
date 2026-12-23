@@ -191,6 +191,27 @@ model. Status shows the planned `worker` settings. Each result records
 runtime confirmation when available. Legacy plans inherit container defaults.
 Refresh all helper files together when upgrading.
 
+## Offline verification
+
+For projects that bundle all test dependencies in the trusted image or
+repository, merge this setting into `.aura/config.json` before planning.
+
+```json
+{"verification": {"network": "none"}}
+```
+
+AURA runs candidate checks, explicit reverification and combined checks
+with Docker's `--network=none`. Test the verifier on a committed baseline
+first. A missing dependency should fail the check. AURA will never enable
+network access automatically after failure. The setting does not affect
+the Operator container, host Reviewer, GitHub access or image construction.
+
+The default is `"default"`, which leaves Docker's network selection alone.
+Durable plans pin this value. Start a new plan to change the setting.
+Older releases reject the new config section. Omit it when sharing default
+settings with older installations. The current smoke harness checks that
+the offline verifier sees only the loopback interface.
+
 ## First project
 
 In Codex, ask “Use AURA to set up this repository and smoke-test its worker

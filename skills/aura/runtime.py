@@ -146,6 +146,7 @@ def project_config(repo):
         "operator": {"model": "gpt-6.2-sol", "reasoning_effort": "medium"},
         "reviewer": {"model": "gpt-6.3-astra", "reasoning_effort": "high"},
         "dispatch": DISPATCH_DEFAULTS.copy(),
+        "verification": {"network": "default"},
         "limits": LIMIT_DEFAULTS.copy(),
     }
     try:
@@ -169,6 +170,8 @@ def project_config(repo):
         value = config["dispatch"][key]
         if type(value) is not int or not minimum <= value <= maximum:
             raise ValueError(f"dispatch.{key} must be an integer from {minimum} to {maximum}")
+    if config["verification"]["network"] not in ("default", "none"):
+        raise ValueError("verification.network must be default or none")
     limits = config["limits"]
     for key, value in limits.items():
         minimum = 1 if key in ("stage_seconds", "max_bytes") else 0
