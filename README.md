@@ -78,6 +78,7 @@ favorable review of the exact candidate before integration or publication.
 - [Trust and credentials](docs/guide.md#requirements-and-trust)
 - [Project policies](docs/guide.md#trusted-project-policies-api-v1)
 - [Offline benchmark](benchmarks/README.md)
+- [Roadmap and release criteria](ROADMAP.md)
 - [Contributing](CONTRIBUTING.md)
 - [Security reporting](SECURITY.md)
 
