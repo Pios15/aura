@@ -19,12 +19,13 @@ class Candidate:
     evidence_sha256: str
 
 
-def evidence_digest(run):
+def evidence_digest(run, *, current, has_patch):
     result = hashlib.sha256()
     for name in ("worker.log", "verify.log", "changed-files.json"):
         path = run / name
-        if name != "worker.log" and not path.exists():
-            continue  # Older runs combine verification and Operator logs.
+        required = name == "worker.log" or (current and (name == "verify.log" or has_patch))
+        if not required and not path.exists():
+            continue  # Earlier runners combined logs. Empty patches have no inventory.
         result.update(name.encode() + bytes.fromhex(file_digest(path)))
     return result.hexdigest()
 
@@ -49,8 +50,9 @@ def _original(root, state, task, assignment, status):
             or type(result.get("exit_code")) is not int or result["exit_code"] == 0
             or not (run / "verify.log").is_file() or not result.get("verifier_sha256")):
         raise ValueError("A completed, failed verification is required")
+    evidence = evidence_digest(run, current=bool(result.get("schema_version")), has_patch=bool(patch))
     return Candidate(name, task["run_base"], digest(patch), digest(raw),
-                     digest(assignment), task["revision"], evidence_digest(run)), patch, result
+                     digest(assignment), task["revision"], evidence), patch, result
 
 
 def failed_candidate(root, state, task, assignment):

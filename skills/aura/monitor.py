@@ -5,6 +5,7 @@ from pathlib import Path
 import time
 
 import autonomy
+from contracts import ambiguous_retry
 from usage import reviewer_usage, session_usage, summarize, usage_summary
 
 HINTS = {
@@ -79,6 +80,8 @@ def snapshot(root, state, now=None):
         item = dict(state=task["state"], attempts=len(task["runs"]), waiting_for=waiting,
                     verdict=task.get("review", {}).get("verdict"), blocked=bool(task.get("blocked")),
                     next_action=next_action(task, active, waiting))
+        if ambiguous_retry(state, task):
+            item.update(blocked=True, next_action="inspect_before_reapproval")
         reports = list(attempt_reports(root, task["runs"]))
         item["operator_usage"] = summarize(report.get("usage") for report in reports)
         item["repeat_usage"] = summarize(report.get("usage") for report in reports[1:])

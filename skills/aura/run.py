@@ -243,7 +243,9 @@ def execute(args):
                           stage="verification", exit_code=code)
             return int(bool(code))
         finally:
-            if (dest / "worker.log").is_file():
+            if report["status"] == "container_start_failed" and report["stage"] == "operator_create":
+                report["usage"] = dict(input_tokens=0, output_tokens=0)
+            elif (dest / "worker.log").is_file():
                 report["usage"] = token_usage(dest / "worker.log")
             if report["status"] == "running":
                 report["status"] = "interrupted_or_failed"

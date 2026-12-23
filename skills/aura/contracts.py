@@ -45,6 +45,12 @@ def load_state(path: Path, github: str, epic: int) -> dict:
     return state
 
 
+def ambiguous_retry(state: dict, task: dict) -> bool:
+    """Old schedulers saved 'approved' between an ambiguous exit and a retry."""
+    return (not state.get("schema_version") and task["state"] == "approved"
+            and bool(task["runs"]) and task.get("approved_after") != task["runs"][-1])
+
+
 def read_result(raw: bytes) -> dict:
     result = json.loads(raw)
     if version(result, RESULT_VERSION, "runner result"):

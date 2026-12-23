@@ -74,3 +74,27 @@ class CompatibilityTests(Fixture):
                 read_result(json.dumps(dict(schema_version=version, status="passed",
                                             stage="verification", exit_code=75)).encode())
         self.assertEqual(read_result(b'{"status":"passed"}')["status"], "passed")
+
+    def test_interrupted_legacy_retry_needs_new_approval(self):
+        root, state = self.restore("0.6.0")
+        task = state["tasks"]["demo"]
+        task.update(runs=["legacy-attempt"], run_base=state["base"])
+        run = root / "legacy-attempt"
+        run.mkdir()
+        (run / "changes.patch").write_bytes(b"old")
+        save(run / "result.json", dict(status="verification_failed", exit_code=125))
+        save(root / "state.json", state)
+        for args in (("dispatch", "--retries", "1"), ("auto", "--target", "main", "--hours", "1",
+                                                        "--allow", "result")):
+            result = self.flow(*args)
+            self.assertNotEqual(result.returncode, 0)
+            saved = json.loads((root / "state.json").read_bytes())
+            self.assertEqual(saved["tasks"]["demo"]["runs"], ["legacy-attempt"])
+            self.assertFalse(saved.get("attempts"))
+        result = self.flow("approve", "demo", "--volume", "demo-vol", "--simple")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        updated = json.loads((root / "state.json").read_bytes())["tasks"]["demo"]
+        self.assertNotEqual(updated["approval"], task["approval"])
+        self.assertEqual(updated["approved_after"], "legacy-attempt")
+        self.assertEqual(self.flow("dispatch").returncode, 0)
+        self.assertEqual(json.loads(self.flow("status").stdout)["tasks"]["demo"]["state"], "review")

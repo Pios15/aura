@@ -22,7 +22,7 @@ import publication
 import reviews
 import scheduler
 import workflow_cli
-from contracts import AttemptResult, Decision, STATE_VERSION, load_state, read_result
+from contracts import AttemptResult, Decision, STATE_VERSION, ambiguous_retry, load_state, read_result
 from issues import github, requests
 from usage import check_session_budget, reviewer_usage, usage_summary
 from runtime import LIMIT_DEFAULTS, DISPATCH_DEFAULTS, project_config, role_settings, worker_flags
@@ -192,6 +192,8 @@ def approval(state, task, policy=DEFAULT):
         fields.append({"verification_network": state["verification_network"]})
     if "allowed_files" in task:
         fields.append({"allowed_files": task["allowed_files"]})
+    if "approved_after" in task:
+        fields.append({"approved_after": task["approved_after"]})
     if "grant_required" in task:
         fields.append({"grant_required": task["grant_required"]})
     return sha(fields)
@@ -230,7 +232,8 @@ def show_usage(state):
 def approve_task(root, state, task, args, policy):
     stale = (task["state"] == "approved" and "reuse" in task
              and task["reuse"]["base"] != state["head"])
-    if not stale and task["state"] not in ("planned", "rejected", "failed", "interrupted"):
+    if not stale and not ambiguous_retry(state, task) and task["state"] not in (
+            "planned", "rejected", "failed", "interrupted"):
         raise ValueError("Task is already approved, running, in review or integrated")
     if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.-]+", args.volume):
         raise ValueError("Invalid login volume")
@@ -275,6 +278,8 @@ def approve_task(root, state, task, args, policy):
     task.pop("blocked", None)
     task.pop("review_hint", None)
     task.pop("recheck", None)
+    if not state.get("schema_version") and task["runs"]:
+        task["approved_after"] = task["runs"][-1]
     task.update(volume=args.volume, approver=os.getuid(), approved=now(), state="approved")
     task["approval"] = approval(state, task, policy)
 
@@ -369,6 +374,8 @@ def dispatch(root, state, jobs, retries, save_state, lease, policy=DEFAULT, *, o
             continue
         if task["approval"] != approval(state, task, policy):
             raise ValueError(f"Stale approval for {key}")
+        if ambiguous_retry(state, task):
+            raise ValueError(f"Uncertain legacy retry for {key}. Inspect the previous run and approve again.")
         if task.get("grant_required") and not grant:
             raise ValueError(f"{key} requires a new auto session")
         if grant and "reuse" in task:

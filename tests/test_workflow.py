@@ -106,6 +106,8 @@ class WorkflowTests(Fixture):
         task = dict(id="fixture", title="demo", scope="demo", acceptance="demo", verification="demo")
         plan = self.root / "plan.json"
         plan.write_text(json.dumps([task]))
+        (self.repo / ".aura/config.json").write_text(json.dumps({"limits": {
+            "tokens_per_day": 100, "tokens_per_epic": 100, "attempt_cost_cents": 10}}))
         root = Path(self.flow("plan", "--plan", plan, "--image", "fixture", "--target", "main"))
         self.tool("docker", DOCKER.replace("    create)", '''    create)
         if [ ! -f "$HOME/once" ]; then touch "$HOME/once"; exit 125; fi'''))
@@ -114,6 +116,10 @@ class WorkflowTests(Fixture):
         state = self.status()
         task = state["tasks"]["fixture"]
         self.assertEqual(len(task["runs"]), 2)
+        self.assertEqual(state["usage"]["estimated_cents"], 20)
+        self.assertEqual(state["usage"]["unknown_usage"], 1)
+        first = json.loads((root / task["runs"][0] / "result.json").read_bytes())
+        self.assertEqual(first["usage"], dict(input_tokens=0, output_tokens=0))
         self.assertEqual(task["state"], "review")
         task["state"] = "running"
         (root / "state.json").write_text(json.dumps(state))
@@ -257,6 +263,13 @@ echo '{"type":"turn.completed","usage":{"input_tokens":10,"cached_input_tokens":
         run = root / self.status()["tasks"]["docs"]["runs"][0]
         report = run / "result.json"
         args = ("accept", "docs", "--patch-sha256", json.loads(report.read_bytes())["patch_sha256"])
+        for name in ("verify.log", "changed-files.json"):
+            evidence = run / name
+            hidden = run / "hidden"
+            evidence.rename(hidden)
+            self.flow("review", "docs", ok=False)
+            self.assertFalse(self.status().get("review_sessions"))
+            hidden.rename(evidence)
         self.env["WRONG_HASH"] = "wrong"
         self.flow("review", "docs", ok=False)
         self.flow(*args, ok=False)

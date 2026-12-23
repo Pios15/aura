@@ -565,6 +565,13 @@ format. New plans additionally bind target, Reviewer settings, dispatch
 defaults and task identity. Unsupported workflow versions refuse normal
 mutation. A newer runner manifest cannot be accepted by this workflow.
 
+An unversioned task marked `approved` with existing attempts can represent
+an interrupted automatic retry in 0.6.0. Inspect the previous run and use
+`aura approve EPIC TASK` again, repeating the intended slot and model
+options. The new approval binds the most recent attempt. First-run legacy
+approvals remain valid. Missing verification logs or missing inventories
+for nonempty patches block review of current runner results.
+
 Back up the private state directory before switching locks. Test an upgrade
 in a disposable checkout with its own private state. Finish or archive
 work before a downgrade. Older helpers cannot enforce review or understand
