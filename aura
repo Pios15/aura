@@ -38,6 +38,7 @@ HELP = """AURA · run from the project root
   aura review 42 TASK...     Review related candidates together
   aura accept 42 TASK        Inspect and confirm the candidate
   aura publish 42            Inspect and confirm the PR
+  aura reconcile-pr 42 --confirm-absent  Resolve uncertain creation after inspection
   aura reject 42 TASK REASON
   aura archive 42
   aura coordinator 'PROMPT'

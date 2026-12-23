@@ -44,12 +44,6 @@ class WorkflowTests(Fixture):
         self.assertEqual(state["tasks"]["second"]["commit"], state["head"])
         self.assertFalse((self.repo / "result").exists())
 
-    def enter_review_mocks(self, patch, candidate):
-        for mock in (patch("workflow.reviews.candidate", return_value=(candidate, b"")),
-                     patch("workflow.reviews.require_review")):
-            mock.start()
-            self.addCleanup(mock.stop)
-
     def test_revision_and_publication_recovery(self):
         from unittest.mock import patch
         from workflow import current, publish
@@ -63,20 +57,21 @@ class WorkflowTests(Fixture):
             current(task, state)
         task.update(issue=None, title="Task", body="body")
         repo = dict(full_name="owner/project")
-        pr = dict(html_url="https://example.invalid/pr/1", state="open", base=dict(ref="main", repo=repo),
-                  head=dict(sha=head, ref="aura/epic-8-" + head[:12], repo=repo))
-        task["reviewed_patch"] = "fixture"
-        from types import SimpleNamespace
-        candidate = SimpleNamespace(patch_sha256="fixture")
-        self.enter_review_mocks(patch, candidate)
-        with patch("workflow.git", return_value=(state["base"] + " refs/heads/main").encode()), \
+        branch = "aura/epic-8-" + head[:12]
+        pr = dict(html_url="https://example.invalid/pr/1", state="open", draft=False,
+                  base=dict(ref="main", repo=repo, sha=state["base"]),
+                  head=dict(sha=head, ref=branch, repo=repo))
+        remote = (state["base"] + " refs/heads/main").encode()
+        existing = (head + " refs/heads/" + branch).encode()
+        with patch("workflow.git", side_effect=[remote, existing, remote]), \
+                patch("workflow.validate_integration"), \
                 patch("workflow.github", side_effect=[[], dict(pr, head=dict(pr["head"], sha="other"))]), \
                 self.assertRaises(ValueError):
             publish(self.root, state, head)
         self.assertNotIn("url", state["publication"])
         with patch("workflow.git", return_value=b"other refs/heads/main"), self.assertRaises(ValueError):
             publish(self.root, state, head)
-        with patch("workflow.git", return_value=(state["base"] + " refs/heads/main").encode()), \
+        with patch("workflow.git", side_effect=[remote, existing]), patch("workflow.validate_integration"), \
                 patch("workflow.github", return_value=[pr]) as api:
             publish(self.root, state, head)
             publish(self.root, state, head)
@@ -357,3 +352,15 @@ echo '{"type":"turn.completed","usage":{"input_tokens":10,"cached_input_tokens":
         current = self.status()["tasks"]["docs"]
         self.assertEqual(current["state"], "interrupted")
         self.assertEqual(current["runs"], task["runs"])
+
+    def test_publication_requires_intact_combined_evidence(self):
+        from workflow import validate_integration, DEFAULT
+        root = self.efficiency_plan()
+        self.flow("approve", "docs", "--volume", "test")
+        self.flow("auto", "--target", "main", "--hours", 1, "--allow", "result")
+        state = self.status()
+        validate_integration(root, state, DEFAULT)
+        report = root / state["tasks"]["docs"]["combined_check"] / "result.json"
+        report.write_bytes(report.read_bytes() + b"\n")
+        with self.assertRaisesRegex(ValueError, "evidence changed"):
+            validate_integration(root, state, DEFAULT)

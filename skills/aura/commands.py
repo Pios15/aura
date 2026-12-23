@@ -15,7 +15,7 @@ import workflow
 from runtime import digest, image_id, local_docker, project_config, state_dir
 
 ISSUE_ACTIONS = {"preview-issues": [], "publish-issues": ["--publish"], "reconcile-issues": []}
-WORKFLOW_ACTIONS = ("plan", "approve", "dispatch", "status", "recover", "review", "accept", "reject", "archive", "publish")
+WORKFLOW_ACTIONS = ("plan", "approve", "dispatch", "status", "recover", "reconcile-pr", "review", "accept", "reject", "archive", "publish")
 ROLE_ACTIONS = ("coordinator", "reviewer")
 ALIASES = {"run": "dispatch", "preview": "preview-issues", "create-issues": "publish-issues"}
 
@@ -89,6 +89,8 @@ def options(args, project):
             flags.extend(["--objective", args.objective, "--image", project["image"],
                           "--volume", project["volume_prefix"] + "1"])
         return flags
+    if action == "reconcile-pr":
+        return ["--confirm-absent"]
     if action == "approve":
         if args.slot < 1:
             raise ValueError("Choose a positive Operator slot")
@@ -136,7 +138,7 @@ def parse(argv):
         sub.add_argument("--hours", type=float, required=True)
         sub.add_argument("--correct-once", action="store_true")
         sub.add_argument("--draft", action="store_true")
-    for name in (*ALIASES, "plan", "approve", "status", "watch", "cancel", "recover", "review", "accept", "reject",
+    for name in (*ALIASES, "plan", "approve", "status", "watch", "cancel", "recover", "reconcile-pr", "review", "accept", "reject",
                  "publish", "archive", *ROLE_ACTIONS):
         sub = subs.add_parser(name)
         if name in ROLE_ACTIONS:
@@ -152,6 +154,8 @@ def parse(argv):
         if name == "plan":
             sub.add_argument("--tokens", type=int)
             sub.add_argument("--model")
+        if name == "reconcile-pr":
+            sub.add_argument("--confirm-absent", action="store_true", required=True)
         if name == "review":
             sub.add_argument("task", nargs="+")
         if name in ("approve", "accept", "reject"):

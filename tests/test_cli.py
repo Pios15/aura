@@ -85,24 +85,26 @@ class CliTests(Fixture):
         subprocess.run(["git", "branch", "-M", "main"], cwd=self.repo, check=True, env=self.env)
         self.tool("git", """#!/bin/sh
 case " $* " in
-  *" ls-remote "*) git rev-parse HEAD; exit;;
+  *" ls-remote "*"refs/heads/main ") echo "$(git rev-parse HEAD) refs/heads/main"; exit;;
+  *" ls-remote "*) exit 0;;
   *" push "*) for arg do last=$arg; done
     echo "$last" >> "$HOME/pushes"; exit;;
 esac
 exec """ + shlex.quote(shutil.which("git")) + ' "$@"\n')
         self.tool("gh", """#!/usr/bin/env python3
 from pathlib import Path
-import json, sys
+import json, sys, subprocess
 if "--input" not in sys.argv:
     print("[]")
 else:
     req = json.load(sys.stdin)
     assert req["draft"] is True
+    assert "Create result" not in json.dumps(req)
     sha, branch = Path.home().joinpath("pushes").read_text().strip().split(":refs/heads/")
     assert branch == req["head"]
     repo = dict(full_name="owner/project")
     print(json.dumps(dict(head=dict(sha=sha, ref=branch, repo=repo),
-                          base=dict(ref=req["base"], repo=repo), state="open", draft=True,
+                          base=dict(ref=req["base"], repo=repo, sha=subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()), state="open", draft=True,
                           html_url="https://example.invalid/pr/77")))
 """)
         args = ["do", "Create result", "--epic", "77", "--hours", "1", "--allow", "result"]

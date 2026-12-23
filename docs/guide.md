@@ -337,9 +337,20 @@ require fresh approval. Automatic retries cover confirmed Operator container cre
 The host records the approving OS user, time, assignment, image and revision.
 Users who can write this private state are trusted coordinators.
 
-Publication accepts the reviewed head, checks the remote target, pushes a
-feature branch and records the PR URL. Retry publication to reconcile an
-already-created PR. The repository owner controls merge. For a changed target
+Publication replays the reviewed patches against the integration history
+and validates the combined verifier reports. It checks the remote target,
+the generated feature branch and existing PRs before writing. A create-only
+Git lease prevents updating an existing feature branch, even if another
+writer creates it while AURA is publishing. The PR receipt must match the
+approved head, target SHA, repositories, branch names and draft setting.
+
+If the response to a PR creation is lost, retry the same publication.
+AURA adopts a matching open PR without creating a second one. If GitHub
+reports no match, inspect GitHub directly, including closed PRs. Only
+after confirming the request had no effect, run
+`aura reconcile-pr EPIC --confirm-absent`. This checks again and changes
+only the local journal. A new publication authorization is still required.
+AURA refuses a conflicting or ambiguous PR history. The repository owner controls merge. For a changed target
 or revised issue, run `aura archive` to retain the old evidence and plan again.
 Locks and journals coordinate processes sharing one host/user/state directory.
 Coordinate separate machines explicitly.

@@ -47,6 +47,9 @@ authorizing a new invocation.
   to match the plan. GitHub workflows may be triggered by these writes.
   Omitting this flag keeps integration local. A later `auto` invocation can
   authorize draft publication. A historical URL is a receipt only.
+  Local objectives get generic commit and PR titles so the raw objective
+  stays out of these fields. Always check that permitted files are safe
+  to share. For uncertain writes, see [reconciliation](guide.md#durable-epic-workflow).
 - Stage timeouts and Operator budgets still apply. The session duration
   limits local orchestration. Cleanup can take longer. A remote action
   already sent can finish after cancellation. Usage is an estimate and

@@ -15,6 +15,7 @@ import uuid
 
 import autonomy
 import ledger
+import publication
 import reviews
 from issues import github, requests
 from monitor import usage_summary
@@ -407,6 +408,27 @@ def review_tasks(root, state, keys, policy, persist):
         persist()
 
 
+def apply_tree(root, parent, patch):
+    repo = root / "objects.git"
+    with tempfile.TemporaryDirectory(dir=root) as tmp:
+        env = dict(os.environ, GIT_INDEX_FILE=str(Path(tmp) / "index"))
+        git(repo, "read-tree", parent, env=env)
+        if patch:
+            git(repo, "apply", "--cached", "--binary", "-", input=patch, env=env)
+        tree = git(repo, "write-tree", env=env).decode().strip()
+        return tree
+
+
+def verify_combined(root, state, head, directory):
+    raw = (root / directory / "result.json").read_bytes()
+    combined = json.loads(raw)
+    if (combined.get("status") != "passed" or combined.get("base") != head
+            or combined.get("image") != state["image"] or combined.get("policy_base") != state["base"]
+            or combined.get("patch_sha256") != digest(b"")):
+        raise ValueError("Combined verification evidence mismatch")
+    return digest(raw)
+
+
 def integrate(root, state, key, task, approved_hash, policy=DEFAULT, *, grant=None, until=None, lease=()):
     ref, patch = reviews.candidate(root, state, task, policy.task_bytes(task))
     if task["state"] != "review" or ref.patch_sha256 != approved_hash:
@@ -415,16 +437,11 @@ def integrate(root, state, key, task, approved_hash, policy=DEFAULT, *, grant=No
     current(task, state, policy)
     policy.validate_candidate(root, state, key, task, patch, approved_hash)
     repo = root / "objects.git"
-    with tempfile.TemporaryDirectory(dir=root) as tmp:
-        env = dict(os.environ, GIT_INDEX_FILE=str(Path(tmp) / "index"))
-        git(repo, "read-tree", state["head"], env=env)
-        if patch:
-            git(repo, "apply", "--cached", "--binary", "-", input=patch, env=env)
-        tree = git(repo, "write-tree", env=env).decode().strip()
-        if grant:
-            check_scope(repo, state["head"], tree, grant["paths"])
-        head = git(repo, "-c", "user.name=AURA", "-c", "user.email=aura@localhost",
-                   "commit-tree", tree, "-p", state["head"], "-m", task["title"]).decode().strip()
+    tree = apply_tree(root, state["head"], patch)
+    if grant:
+        check_scope(repo, state["head"], tree, grant["paths"])
+    head = git(repo, "-c", "user.name=AURA", "-c", "user.email=aura@localhost",
+               "commit-tree", tree, "-p", state["head"], "-m", task["title"]).decode().strip()
     # Verify the exact combined commit before making it available to dependents.
     check = root / ("combined-" + uuid.uuid4().hex)
     empty = root / "empty.patch"
@@ -435,16 +452,12 @@ def integrate(root, state, key, task, approved_hash, policy=DEFAULT, *, grant=No
     autonomy.checkpoint(root, grant)
     if run_child(cmd, lease):
         raise ValueError("Combined verification failed")
-    combined = json.loads((check / "result.json").read_bytes())
-    if (combined.get("status") != "passed" or combined.get("base") != head
-            or combined.get("image") != state["image"] or combined.get("policy_base") != state["base"]
-            or combined.get("patch_sha256") != digest(b"")):
-        raise ValueError("Combined verification evidence mismatch")
+    combined_sha256 = verify_combined(root, state, head, check.name)
     autonomy.checkpoint(root, grant)
     git(repo, "update-ref", "refs/aura/integrated/" + key, head)
     task.update(state="integrated", commit=head, accepted_by=os.getuid(), accepted=now(),
                 acceptance_grant=grant["id"] if grant else None,
-                reviewed_patch=approved_hash, combined_check=check.name)
+                reviewed_patch=approved_hash, combined_check=check.name, combined_sha256=combined_sha256)
     state["head"] = head
     state.pop("publication", None)
 
@@ -462,51 +475,35 @@ def publish(root, state, approved_head, policy=DEFAULT, *, draft=False, grant=No
         return
     for task in state["tasks"].values():
         current(task, state, policy)
-    slug = state["github"]
-    branch = f"aura/epic-{state['epic']}-{approved_head[:12]}"
-    repo = root / "objects.git"
-    url = f"https://github.com/{slug}.git"
-    remote_target = git(repo, "ls-remote", "--refs", url, "refs/heads/" + state["target"]).split()
-    if not remote_target or remote_target[0].decode() != state["base"]:
-        raise ValueError("Target branch moved. Replan and verify the updated integration base.")
+    url = publication.verify_target(state, root / "objects.git", git)
     policy.before_publish(state, approved_head)
-    for task in state["tasks"].values():
-        ref, _ = reviews.candidate(root, state, task, policy.task_bytes(task))
+    validate_integration(root, state, policy)
+    publication.deliver(root, state, git, github, url, now, draft, grant)
+
+
+def validate_integration(root, state, policy):
+    """Walk backwards from the proposed head, replaying each reviewed patch."""
+    remaining = {t["commit"]: t for t in state["tasks"].values()}
+    if not remaining or len(remaining) != len(state["tasks"]):
+        raise ValueError("Missing or duplicate integration commits")
+    head = state["head"]
+    while remaining:
+        task = remaining.pop(head, None)
+        if task is None:
+            raise ValueError("Integration history differs from reviewed commits")
+        ref, patch = reviews.candidate(root, state, task, policy.task_bytes(task))
         reviews.require_review(task, ref)
         if ref.patch_sha256 != task["reviewed_patch"]:
             raise ValueError("Integrated patch differs from review")
-    state["publication"] = dict(sha=approved_head, approver=os.getuid(), approved=now(),
-                                branch=branch, draft=draft)
-    save(root / "state.json", state)
-    if branch == state["target"]:
-        raise ValueError("Refusing to push to the target")
-    autonomy.checkpoint(root, grant)
-    git(repo, "push", url, approved_head + ":refs/heads/" + branch)
-    pulls = f"repos/{slug}/pulls"
-    from urllib.parse import urlencode
-    params = urlencode(dict(state="all", head=slug.split("/")[0] + ":" + branch, base=state["target"]))
-    matches = github(pulls + "?" + params)
-    if matches:
-        pr = matches[0]
-    else:
-        references = " ".join(f"#{t['issue']}" for t in state["tasks"].values() if t["issue"])
-        title = f"Complete epic #{state['epic']}"
-        body = f"Epic #{state['epic']}\n\nAssignments {references}"
-        if state.get("local_objective"):
-            title = state["tasks"]["objective"]["title"]
-            body = "AURA local objective. Independent review and combined verification completed."
-        autonomy.checkpoint(root, grant)
-        pr = github(pulls, body=dict(title=title, head=branch, draft=draft,
-                                    base=state["target"], body=body))
-    if (pr["head"]["sha"] != approved_head or pr["state"] != "open"
-            or pr["head"]["ref"] != branch or pr["base"]["ref"] != state["target"]
-            or any(pr[side]["repo"]["full_name"].lower() != slug.lower() for side in ("base", "head"))
-            or len(matches) > 1 or (draft and pr.get("draft") is not True)):
-        raise ValueError("PR does not match approved publication. Reconcile before retrying.")
-    state["publication"]["url"] = pr["html_url"]
-    for task in state["tasks"].values():
-        task["pr"] = pr["html_url"]
-    print(pr["html_url"])
+        combined = verify_combined(root, state, head, task["combined_check"])
+        if task.get("combined_sha256", combined) != combined:
+            raise ValueError("Combined verification evidence changed")
+        info = git(root / "objects.git", "show", "-s", "--format=%T %P", head).decode().split()
+        if len(info) != 2 or info[0] != apply_tree(root, info[1], patch):
+            raise ValueError("Integrated tree differs from the reviewed patch")
+        head = info[1]
+    if head != state["base"]:
+        raise ValueError("Integration history does not start at the pinned base")
 
 
 def autonomous(root, state, args, policy, persist, lease, until, session):
@@ -642,6 +639,7 @@ def main(policy=DEFAULT):
             auto.add_argument("--volume", required=True)
     subs.add_parser("status")
     subs.add_parser("recover")
+    subs.add_parser("reconcile-pr").add_argument("--confirm-absent", action="store_true", required=True)
     subs.add_parser("archive", help="Move this epic aside and allow planning a new revision")
     approve = subs.add_parser("approve")
     approve.add_argument("id")
@@ -696,7 +694,7 @@ def main(policy=DEFAULT):
                         args.id = "objective"
                         with tempfile.TemporaryDirectory(dir=root.parent) as tmp:
                             args.plan = Path(tmp) / "plan.json"
-                            save(args.plan, [dict(id=args.id, title=args.objective.strip().splitlines()[0][:120],
+                            save(args.plan, [dict(id=args.id, title=f"Implement local objective {args.epic}",
                                  scope=args.objective + "\nOnly change these files: " + json.dumps(args.allow),
                                  acceptance="Meet the objective within scope. Leave sensitive decisions to humans.",
                                  verification="Pass the pinned project verifier and preserve regression coverage.")])
@@ -725,6 +723,8 @@ def main(policy=DEFAULT):
                 state["usage"] = usage_summary(state.get("attempts", []))
                 print(json.dumps(state, indent=2))
                 return 0
+            if args.action == "reconcile-pr":
+                return publication.reconcile_absent(root, state, github)
             if args.action == "recover":
                 ledger.recover(root, state)
                 for key, task in state["tasks"].items():
