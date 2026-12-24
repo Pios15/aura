@@ -99,6 +99,17 @@ Path(sys.argv[sys.argv.index("--output-last-message")+1]).write_text(json.dumps(
 
 
 class RunnerTests(Fixture):
+    def test_verifier_rejects_changed_image_before_execution(self):
+        from runtime import digest
+        candidate = self.root / "candidate"
+        candidate.write_bytes(b"")
+        dest = self.root / "recheck"
+        result = self.cli("run.py", "--image", "sha256:" + "b" * 64,
+                          "--verify-patch", candidate, "--verify-sha256", digest(b""), "--output", dest)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Pinned verification image changed", result.stderr)
+        self.assertFalse(dest.exists())
+
     def test_exact_snapshot_and_patch(self):
         r = self.worker()
         self.assertEqual(r.returncode, 0, r.stderr)

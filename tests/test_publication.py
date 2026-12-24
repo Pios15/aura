@@ -82,6 +82,10 @@ class PublicationTests(Fixture):
         body = publication.request(self.state, True)["body"]
         self.assertIn("Earlier verification failed for 1", body)
         self.assertNotIn("private", body)
+        self.state["tasks"]["one"]["recheck_interrupted"] = True
+        recovered = publication.request(self.state, True)["body"]
+        self.assertIn("Verification was interrupted for 1", recovered)
+        self.assertNotIn("Earlier verification failed", recovered)
 
     def test_completed_receipt_is_local_and_bound_to_head_branch_and_mode(self):
         from workflow import publish

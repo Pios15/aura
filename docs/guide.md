@@ -377,19 +377,42 @@ Each dispatch processes a wave of approved tasks with integrated prerequisites.
 Accept applies the patch to an isolated Git index and verifies the combined
 commit in Docker. A conflict or failed check keeps the previous head intact.
 Use `reject ID --reason TEXT` and a fresh approval to rework a candidate.
-Dispatch after an interruption to recover recorded results. Unfinished runs
-require fresh approval. Automatic retries cover confirmed Operator container creation failures, up to the requested count. Each attempt keeps separate artifacts.
-The host records the approving OS user, time, assignment, image and revision.
-Users who can write this private state are trusted coordinators.
+Automatic retries cover confirmed Operator container creation failures, up
+to the requested count. Each attempt keeps separate artifacts. The host
+records the approving OS user, time, assignment, image and revision. Users
+who can write this private state are trusted coordinators.
 
-If an infrastructure failure interrupted a check and the result records
-`verification_failed`, inspect the failure first. Run `aura reverify 42 parser`
-once to check the same patch on its original base with the pinned image and
-verifier. The command starts no Operator and uses no login volume. It requires
-a versioned failure report and retains both sets of logs. A pass returns the
-task to independent review. The Reviewer must investigate the earlier failure.
-A second failure requires a new attempt or a new plan. AURA never infers
-permission to retry from a process exit code.
+### Recover an interrupted verification
+
+After a host interruption, inspect the epic and wait for any surviving
+runner to release the epic lock. Use the project's trusted launcher.
+
+```sh
+aura recover 42
+aura status 42
+```
+
+A completed, consistent pass goes to independent review. If the task is
+interrupted or failed, inspect the original evidence and resolve the
+infrastructure problem. Check that the earlier verifier has stopped.
+When the runner saved an intact verification checkpoint, request one fresh
+check of that candidate with `aura reverify 42 parser`. This uses the
+pinned verifier and image without an Operator, login volume or provider call.
+It can also recheck a completed `verification_failed` result.
+
+For interrupted verification AURA requires a versioned verification stage
+with no exit code, the original dispatch record, approval, current issue
+revision when applicable, exact file scope, original base and tree,
+assignment, nonempty patch, inventory and both logs. The interrupted
+verification log may be empty. An unscoped interruption or missing evidence
+blocks this path. Do not edit the evidence or substitute a manual test run.
+
+Fresh evidence goes under `recheck/`. A pass returns the task to independent
+review. The Reviewer must inspect both runs. Combined verification still
+applies. If the recheck itself was interrupted, run `recover` to reconcile
+any completed result. A missing or failed recheck requires investigation
+and fresh execution approval or replanning. No second recheck is automatic
+or authorized by the first.
 
 Publication replays the reviewed patches against the integration history
 and validates the combined verifier reports. It checks the remote target,
@@ -458,7 +481,7 @@ when behavior changes and archive and replan affected workflows.
 | Hook | Contract |
 | --- | --- |
 | `render_issues(repo, epic, tasks)` | Yield one marker, title and body tuple per assignment in order. |
-| `validate_issue(repo, number, title, body)` | Validate the open issue and return its stable revision digest. Rechecked at approval, dispatch, integration and publication. |
+| `validate_issue(repo, number, title, body)` | Validate the open issue and return its stable revision digest. Rechecked at approval, dispatch, explicit reverification, integration and publication. |
 | `task_bytes(task)` | Return deterministic bytes for both approval and execution, including any review feedback. |
 | `configure_operator()` | Return `workflow.OperatorOptions` for the worker only. Options are pinned at planning. |
 | `before_dispatch(state, key, task)` | Check each eligible task before reserving a wave, including retries. |
@@ -555,6 +578,12 @@ several tasks counts once. Failed or interrupted sessions with no readable
 usage count as unmetered. Older evidence may contain no session counts.
 Operator thresholds retain their existing meaning. They exclude Reviewer
 and interactive sessions. No reported count measures remaining Codex quota.
+
+The runner saves Operator usage when the worker log closes, before scope
+checks and verification. For interrupted 0.7.0 verification checkpoints
+without a usage field, AURA reads completed turns from the preserved worker
+log. It leaves the original manifest unchanged. Missing or malformed usage
+remains unmetered and blocks a threshold check.
 
 ## Version and upgrade boundaries
 

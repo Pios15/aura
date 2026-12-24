@@ -5,8 +5,8 @@ from pathlib import Path
 import time
 
 import autonomy
-from contracts import ambiguous_retry
-from usage import reviewer_usage, session_usage, summarize, usage_summary
+from contracts import ambiguous_retry, interrupted_verification
+from usage import operator_result, reviewer_usage, session_usage, summarize, usage_summary
 
 HINTS = {
     "authentication": "check login",
@@ -46,11 +46,7 @@ def next_action(task, active, waiting):
 
 def attempt_reports(root, runs):
     for name in runs:
-        try:
-            data = json.loads((root / name / "result.json").read_bytes())
-        except (FileNotFoundError, ValueError):
-            data = {}
-        yield data if isinstance(data, dict) else {}
+        yield operator_result(root / name / "result.json")
 
 
 def snapshot(root, state, now=None):
@@ -88,6 +84,9 @@ def snapshot(root, state, now=None):
         if reports:
             result = reports[-1]
             item["last_result"] = result.get("status", "unavailable")
+            if (task["state"] in ("failed", "interrupted") and "recheck" not in task
+                    and interrupted_verification(result)):
+                item["next_action"] = "inspect_then_reverify"
             if task.get("recheck"):
                 item["reverification"] = "passed" if task["state"] in ("review", "integrated", "rejected") else task["state"]
             if task["state"] == "running" and not task.get("stage"):

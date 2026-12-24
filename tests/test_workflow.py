@@ -532,6 +532,138 @@ fi
         self.assertEqual(task["state"], "failed")
         self.assertIn('Only change these files: ["other"]', (self.root / "prompt").read_text())
 
+    def interrupted_checkpoint(self):
+        from test_runner import DOCKER
+        root = self.efficiency_plan()
+        self.flow("approve", "docs", "--volume", "test", "--allow", "result")
+        # The fake Docker client runs under the fixture runner. Save the coordinator
+        # snapshot at verifier entry and abruptly lose the runner before its finally.
+        self.env["FIXTURE_STATE"] = str(root / "state.json")
+        self.tool("docker", DOCKER.replace("    run)", '''    run)
+        cp "$FIXTURE_STATE" "$HOME/at-verification" || exit 99
+        grep -aq '/run.py' "/proc/$PPID/cmdline" || exit 99
+        kill -KILL "$PPID"
+        exit 0'''))
+        self.flow("auto", "--target", "main", "--hours", 1, "--session-tokens", 50, ok=False)
+        self.tool("docker", DOCKER)
+        self.tool("codex", '#!/bin/sh\ntouch "$HOME/extra-operator"\nexit 1\n')
+        state = json.loads((self.root / "at-verification").read_bytes())
+        run = root / state["tasks"]["docs"]["runs"][0]
+        report = json.loads((run / "result.json").read_bytes())
+        self.assertEqual((report["stage"], report["status"]), ("verification", "running"))
+        self.assertEqual(report["usage"], dict(input_tokens=10, cached_input_tokens=7, output_tokens=2))
+        return root, run, state, report
+
+    def test_legacy_interruption_preserves_original_and_requires_review(self):
+        from monitor import snapshot
+        root, run, state, report = self.interrupted_checkpoint()
+        # Replay 0.7.0 loss of both processes. Only the closed log has usage.
+        del report["usage"]
+        (run / "result.json").write_text(json.dumps(report))
+        (root / "state.json").write_text(json.dumps(state))
+        original = {p: p.read_bytes() for p in run.iterdir()}
+        (run / "worker.log").write_text("no completed turn")
+        self.assertEqual(self.status()["usage"]["unknown_usage"], 1)
+        (run / "worker.log").write_bytes(original[run / "worker.log"])
+        self.flow("recover")
+        self.flow("recover")
+        recovered = self.status()
+        self.assertEqual(recovered["tasks"]["docs"]["state"], "interrupted")
+        live = snapshot(root, recovered)
+        self.assertEqual(live["tasks"]["docs"]["next_action"], "inspect_then_reverify")
+        for usage in (live["tasks"]["docs"]["operator_usage"], live["session"]["usage"],
+                      live["usage"], recovered["usage"]):
+            self.assertEqual((usage["tokens"], usage["unknown_usage"]), (12, 0))
+        self.flow("review", "docs", ok=False)
+        self.flow("reverify", "docs")
+        self.assertEqual(self.status()["tasks"]["docs"]["state"], "review")
+        self.assertEqual((run / "recheck/changes.patch").read_bytes(), original[run / "changes.patch"])
+        self.flow("reverify", "docs", ok=False)
+        accept = ("accept", "docs", "--patch-sha256", report["patch_sha256"])
+        self.flow(*accept, ok=False)
+        self.flow("review", "docs")
+        (run / "worker.log").write_bytes(b"changed")
+        self.flow(*accept, ok=False)
+        (run / "worker.log").write_bytes(original[run / "worker.log"])
+        self.flow(*accept)
+        self.assertTrue(json.loads(self.flow("evidence"))["integrations"][0]["reverified"])
+        self.assertEqual(self.status()["attempts"], state["attempts"])
+        self.assertFalse((self.root / "extra-operator").exists())
+        for path, data in original.items():
+            self.assertEqual(path.read_bytes(), data)
+
+    def test_interrupted_recheck_rejects_inconsistent_evidence_before_launch(self):
+        root, run, state, report = self.interrupted_checkpoint()
+        def refused():
+            self.flow("reverify", "docs", ok=False)
+            self.assertFalse((run / "recheck").exists())
+            self.assertFalse((self.root / "extra-operator").exists())
+        for key, value in (("exit_code", 0), ("stage", "operator"), ("schema_version", 0),
+                           ("tree", "other"), ("base", "other"), ("image", "other"),
+                           ("verification_network", "none"), ("verifier_sha256", "other"),
+                           ("policy_base", "other"), ("input_sha256", "other"),
+                           ("patch_sha256", "other"), ("status", "operator_failed")):
+            with self.subTest(key=key):
+                (run / "result.json").write_text(json.dumps(dict(report, **{key: value})))
+                refused()
+        (run / "result.json").write_text(json.dumps(report))
+        for name in ("assignment.md", "changes.patch", "changed-files.json", "base.txt"):
+            path = run / name
+            before = path.read_bytes()
+            path.write_bytes(b"changed")
+            refused()
+            path.write_bytes(before)
+        for name in ("worker.log", "verify.log"):
+            path = run / name
+            before = path.read_bytes()
+            path.unlink()
+            refused()
+            path.write_bytes(before)
+        (run / "worker-output.partial").touch()
+        refused()
+        (run / "worker-output.partial").unlink()
+        saved = (root / "state.json").read_bytes()
+        from unittest.mock import Mock
+        import workflow
+        changed = json.loads(saved)
+        task = changed["tasks"]["docs"]
+        task.update(issue=50, revision="original")
+        task["approval"] = workflow.approval(changed, task)
+        policy = workflow.Policy()
+        policy.validate_issue = Mock(return_value="revised")
+        with self.assertRaisesRegex(ValueError, "revision changed"):
+            workflow.reverify(root, changed, task, policy, self.fail, ())
+        policy.validate_issue.assert_called_once()
+        self.assertFalse((run / "recheck").exists())
+        for field in ("attempts", "grants", "approval", "allowed_files"):
+            modified = json.loads(saved)
+            target = modified if field in modified else modified["tasks"]["docs"]
+            target[field] = []
+            (root / "state.json").write_text(json.dumps(modified))
+            refused()
+        modified = json.loads(saved)
+        modified["grants"][0]["paths"] = ["elsewhere"]
+        (root / "state.json").write_text(json.dumps(modified))
+        refused()
+        (root / "state.json").write_bytes(saved)
+        # A live coordinator can record 'failed' when just the runner dies.
+        self.flow("reverify", "docs")
+        self.assertEqual(self.status()["tasks"]["docs"]["state"], "review")
+
+    def test_interrupted_verifier_recheck_failure_stays_blocked(self):
+        from test_runner import DOCKER
+        root, run, state, report = self.interrupted_checkpoint()
+        report.update(status="interrupted_or_failed", usage=None)
+        (run / "result.json").write_text(json.dumps(report))
+        self.assertEqual(self.status()["usage"]["unknown_usage"], 1)
+        self.tool("docker", DOCKER.replace("    run)", "    run) exit 75"))
+        self.flow("reverify", "docs", ok=False)
+        self.assertEqual(json.loads((run / "recheck/result.json").read_bytes())["exit_code"], 75)
+        self.flow("reverify", "docs", ok=False)
+        self.flow("review", "docs", ok=False)
+        self.assertEqual(self.status()["attempts"], state["attempts"])
+        self.assertFalse((self.root / "extra-operator").exists())
+
     def test_explicit_reverification_preserves_both_logs_and_one_operator(self):
         import subprocess
         verifier = self.repo / ".aura/verify.sh"

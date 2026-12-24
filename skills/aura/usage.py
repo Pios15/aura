@@ -2,6 +2,9 @@
 import json
 from pathlib import Path
 
+import codex_provider
+from contracts import interrupted_verification
+
 
 def summarize(reports):
     tokens = cached = unknown = 0
@@ -19,11 +22,24 @@ def summarize(reports):
     return dict(tokens=tokens, cached_input_tokens=cached, unknown_usage=unknown)
 
 
-def operator_report(attempt):
+def operator_result(path):
+    """Project 0.7.0 checkpoints without ever editing original evidence."""
     try:
-        return json.loads(Path(attempt["result"]).read_bytes())["usage"]
-    except (FileNotFoundError, ValueError, KeyError, TypeError):
-        return None
+        report = json.loads(path.read_bytes())
+        if not isinstance(report, dict):
+            return {}
+        if "usage" not in report and interrupted_verification(report):
+            log = path.with_name("worker.log")
+            if log.is_file() and not log.is_symlink():
+                report["usage"] = codex_provider.token_usage(log)
+        return report
+    except (OSError, ValueError, RecursionError):
+        return {}
+
+
+def operator_report(attempt):
+    path = attempt.get("result")
+    return operator_result(Path(path)).get("usage") if isinstance(path, str) else None
 
 
 def usage_summary(attempts):

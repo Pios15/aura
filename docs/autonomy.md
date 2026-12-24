@@ -204,14 +204,22 @@ before retrying a publication with an uncertain result.
 
 Recover takes the exclusive epic lock. It checks stranded runs against
 their original approval and actual candidate bytes, retaining valid
-completed candidates for review. Incomplete evidence requires reapproval.
+completed candidates for review. An incomplete verification stays blocked.
 It never dispatches, accepts or publishes. Repeat `auto` with a fresh
 duration and scope to continue eligible work after recovery.
 
-After diagnosing a transient verifier failure, use
-[`aura reverify EPIC TASK`](guide.md#durable-epic-workflow) for one explicit
-check of the same candidate. A successful recheck still needs review and
-combined verification. An autonomous session never starts this retry.
+A runner inherits the epic lock and can finish after its coordinator exits.
+A terminal or host session can also terminate both processes. A Docker
+container can outlive them. Its exit code cannot replace a durable runner
+result. AURA runs in the foreground and does not restart an expired or
+interrupted grant. For long runs use a host session with an appropriate
+lifetime and monitor separately.
+
+After diagnosing an interruption or transient verification failure, use
+[`aura reverify EPIC TASK`](guide.md#recover-an-interrupted-verification)
+for one explicit check of the same eligible candidate. A successful recheck
+still needs review and combined verification. An autonomous session never
+starts this retry.
 
 Once all assignments are integrated, run
 [`aura evidence EPIC`](guide.md#check-a-completed-epic-locally) to validate
@@ -249,8 +257,8 @@ original evidence requires archival and replanning. Older approval hashes
 are preserved. Do not downgrade a live workflow to helpers that predate
 the review gate.
 
-After interruption, inspect `aura status EPIC`. A new dispatch recovers
-completed results. Failed or interrupted work requires explicit reapproval.
+After interruption, inspect `aura status EPIC` and use `aura recover EPIC`.
+Check eligibility for verifier-only recovery before approving another Operator.
 Inspect changes-requested findings before retrying. If a target or issue
 moved, archive and replan. If publication was interrupted, check the branch
 and PR before rerunning with the same authorized head. A response mismatch
