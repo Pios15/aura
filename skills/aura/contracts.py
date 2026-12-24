@@ -61,6 +61,14 @@ def read_result(raw: bytes) -> dict:
     return result
 
 
+def interrupted_verification(report: dict) -> bool:
+    """Only the post-Operator checkpoint can authorize a fresh verifier."""
+    return (type(report.get("schema_version")) is int and report["schema_version"] == RESULT_VERSION
+            and report.get("stage") == "verification" and "exit_code" not in report
+            and report.get("status") in ("running", "interrupted_or_failed")
+            and bool(report.get("patch_sha256")))
+
+
 class Decision(Enum):
     REVIEW = "review"
     RETRY = "approved"

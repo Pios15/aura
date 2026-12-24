@@ -22,7 +22,8 @@ import publication
 import reviews
 import scheduler
 import workflow_cli
-from contracts import AttemptResult, Decision, STATE_VERSION, ambiguous_retry, load_state, read_result
+from contracts import (AttemptResult, Decision, STATE_VERSION, ambiguous_retry,
+                       interrupted_verification, load_state, read_result)
 from issues import github, requests
 from usage import check_session_budget, reviewer_usage, usage_summary
 from runtime import LIMIT_DEFAULTS, DISPATCH_DEFAULTS, project_config, role_settings, worker_flags
@@ -278,6 +279,7 @@ def approve_task(root, state, task, args, policy):
     task.pop("blocked", None)
     task.pop("review_hint", None)
     task.pop("recheck", None)
+    task.pop("recheck_interrupted", None)
     if not state.get("schema_version") and task["runs"]:
         task["approved_after"] = task["runs"][-1]
     task.update(volume=args.volume, approver=os.getuid(), approved=now(), state="approved")
@@ -442,17 +444,63 @@ def dispatch(root, state, jobs, retries, save_state, lease, policy=DEFAULT, *, o
     return int(failed)
 
 
+def validate_checkpoint(root, state, task, ref, patch, report):
+    """Require a scoped, recorded dispatch on the validated integration chain."""
+    repo = root / "objects.git"
+    run = root / ref.run
+    bases = [state["base"]] + [t["commit"] for t in state["tasks"].values() if t["state"] == "integrated"]
+    if (ref.base not in bases
+            or git(repo, "rev-parse", ref.base + "^{tree}").decode().strip() != report["tree"]
+            or digest(git(repo, "cat-file", "blob", state["base"] + ":.aura/verify.sh")) != report["verifier_sha256"]):
+        raise ValueError("Interrupted snapshot or approved verifier changed")
+    for dep in task["depends"]:
+        prior = state["tasks"][dep]
+        if prior["state"] != "integrated":
+            raise ValueError("Missing prerequisite")
+        git(repo, "merge-base", "--is-ancestor", prior["commit"], ref.base)
+
+    attempts = [a for a in state["attempts"] if a["result"] == str(run / "result.json")]
+    if len(attempts) != 1 or not re.fullmatch(re.escape(task["id"]) + "-[0-9a-f]{32}", ref.run):
+        raise ValueError("Missing or ambiguous original Operator attempt")
+    paths = task.get("allowed_files")
+    if "grant_id" in attempts[0]:
+        grants = [g for g in state["grants"] if g["id"] == attempts[0]["grant_id"]]
+        if len(grants) != 1:
+            raise ValueError("Missing original session")
+        grant = grants[0]
+        key = task["id"]
+        if (any(grant[k] != state[k] for k in ("github", "epic", "base", "target"))
+                or task["approval"] not in (grant["approvals"].get(key), grant.get("corrections", {}).get(key))
+                or not set(paths or ()).issubset(grant["paths"])):
+            raise ValueError("Original session does not cover this approval")
+        if paths is None:
+            paths = grant["paths"]
+    autonomy.validate_scope(paths)
+    check_scope(repo, ref.base, apply_tree(root, ref.base, patch), paths)
+    inventory = git(repo, "apply", "--numstat", "-z", "--", str(run / "changes.patch"))
+    names = [os.fsdecode(row.split(b"\t", 2)[2]) for row in inventory.split(b"\0") if row]
+    if json.loads((run / "changed-files.json").read_bytes()) != names:
+        raise ValueError("Candidate inventory changed")
+
+
 def reverify(root, state, task, policy, persist, lease):
-    """Retry the verifier once, preserving the original failure and Operator ledger."""
-    if task["state"] != "failed" or "recheck" in task or not task["runs"]:
-        raise ValueError("Expected a failed candidate without a previous recheck")
+    """One explicit verifier-only attempt. Preserve the original evidence and ledger."""
+    if task["state"] not in ("failed", "interrupted") or "recheck" in task or not task["runs"]:
+        raise ValueError("Expected a failed or interrupted candidate without a previous recheck")
     if task["approval"] != approval(state, task, policy):
         raise ValueError("Stale approval")
     current(task, state, policy)
-    ref, patch = reviews.failed_candidate(root, state, task, policy.task_bytes(task))
-    if "allowed_files" in task:
+    run = root / task["runs"][-1]
+    if (run / "recheck").exists() or (run / "recheck").is_symlink():
+        raise ValueError("Existing reverification evidence")
+    ref, patch, report = reviews.recheck_source(root, state, task, policy.task_bytes(task))
+    if interrupted_verification(report):
+        validate_checkpoint(root, state, task, ref, patch, report)
+        task["recheck_interrupted"] = True
+    elif task["state"] != "failed":
+        raise ValueError("Expected an interrupted verification checkpoint")
+    elif "allowed_files" in task:
         check_scope(root / "objects.git", ref.base, apply_tree(root, ref.base, patch), task["allowed_files"])
-    run = root / ref.run
     cmd = runner(root, state, ref.base, "--verify-patch", run / "changes.patch",
                  "--verify-sha256", ref.patch_sha256, "--output", run / "recheck")
     task.update(state="running", stage="reverification", recheck=asdict(ref))

@@ -53,7 +53,11 @@ def request(state, draft):
     checks = (f"Verified commit `{state['head']}` against policy base `{state['base']}`.\n\n"
               f"Independent review and combined verification passed for {len(state['tasks'])} "
               "assignment(s). Human review and merge are pending.")
-    rechecked = sum("recheck" in task for task in state["tasks"].values())
+    interrupted = sum(bool(t.get("recheck_interrupted")) for t in state["tasks"].values())
+    rechecked = sum("recheck" in task for task in state["tasks"].values()) - interrupted
+    if interrupted:
+        checks += (f"\n\nVerification was interrupted for {interrupted} assignment(s). "
+                   "The same patches passed fresh independent verification.")
     if rechecked:
         checks += (f"\n\nEarlier verification failed for {rechecked} assignment(s). "
                    "The same patches passed an explicit recheck. Inspect the failure before merging.")

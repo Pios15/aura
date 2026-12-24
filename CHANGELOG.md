@@ -1,3 +1,23 @@
+# AURA 0.7.1
+
+- Recover a scoped candidate after losing the host process during verification.
+  Run `aura recover EPIC`, inspect status and request one fresh
+  [verifier-only check](docs/guide.md#recover-an-interrupted-verification)
+  with `aura reverify EPIC TASK`. Original evidence stays intact. Independent
+  review and combined verification remain mandatory.
+- Persist Operator usage before verification. Read usage from the original
+  worker log for interrupted 0.7.0 verification checkpoints that lack it.
+
+## Upgrade from 0.7.0
+
+Wait for active runners to finish. Preserve private state and the existing
+lock. After the release is published, use the trusted launcher from the
+reviewed tag, run `aura update 0.7.1` and `aura verify`, and review the
+lock change. Keep the same policy and assignment inputs. Policy API 1,
+approval hashes and workflow schema 1 are unchanged. A 0.7.0 runner
+cannot interpret the new interrupted-verification recheck, so finish the
+workflow with the upgraded helpers.
+
 # AURA 0.7.0
 
 AURA now requires a recorded independent review before integration.

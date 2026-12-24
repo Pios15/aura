@@ -8,7 +8,7 @@ AURA uses Python, Git, local rootless Docker on Linux and Codex. GitHub
 publication uses the host's Git credentials and GitHub CLI. Distributed
 under the [MIT license](LICENSE).
 
-See [0.7.0 release notes and upgrade guidance](CHANGELOG.md) for existing projects.
+See [release notes and upgrade guidance](CHANGELOG.md) for existing projects.
 
 ## Start here
 

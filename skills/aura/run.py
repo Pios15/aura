@@ -137,6 +137,8 @@ def execute(args):
     verifier = subprocess.check_output([*git, "cat-file", "blob", spec])
     docker = local_docker()
     image = image_id(docker, args.image)
+    if args.verify_sha256 is not None and args.image.startswith("sha256:") and args.image != image:
+        raise ValueError("Pinned verification image changed")
     source = args.verify_patch if args.verify_patch is not None else args.task
     if not source or source.stat().st_size > args.max_bytes:
         raise ValueError("Expected a bounded task or candidate file")
@@ -205,6 +207,9 @@ def execute(args):
                         report.update(status="container_start_failed", stage="operator_create",
                                       exit_code=error.args[0])
                         return 75
+                # The closed Operator log is final even if the verifier never returns.
+                report["usage"] = token_usage(dest / "worker.log")
+                save(dest / "result.json", report)
                 if code:
                     report.update(status="operator_failed", stage="operator", exit_code=code,
                                   provider_hint=failure_hint(dest / "worker.log"))
@@ -245,7 +250,7 @@ def execute(args):
         finally:
             if report["status"] == "container_start_failed" and report["stage"] == "operator_create":
                 report["usage"] = dict(input_tokens=0, output_tokens=0)
-            elif (dest / "worker.log").is_file():
+            elif "usage" not in report and (dest / "worker.log").is_file():
                 report["usage"] = token_usage(dest / "worker.log")
             if report["status"] == "running":
                 report["status"] = "interrupted_or_failed"
