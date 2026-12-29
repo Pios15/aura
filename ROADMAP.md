@@ -17,25 +17,122 @@ storage failure between integration and state persistence, and legacy
 upgrades. The [rootless Docker harness](docs/guide.md#verification)
 also exercises cancellation at startup and during execution.
 
+## 0.7.1 — recovery validated in rePhone
+
+In Trial 2, the host process stopped during verification on 0.7.0. Version
+0.7.1 [reverified the original patch](docs/guide.md#recover-an-interrupted-verification),
+preserved the interrupted evidence and recovered the Operator usage. One
+independent review and combined verification led to [draft PR #52](https://github.com/Pios15/rePhone/pull/52).
+GitHub CI passed. There was one renewed authorization and no implementation retry.
+
+| Trial 2 | Sessions | Reported tokens | Cached input included |
+| --- | ---: | ---: | ---: |
+| Operator | 1 | 215,019 | 187,731 |
+| Reviewer | 1 | 240,573 | 193,374 |
+| Total | 2 | 455,592 | 381,105 |
+
+Review used more reported tokens than implementation in both trials. In
+Trial 2 it took 48 seconds. Combined verification took about 271 seconds
+of the 333-second continuation. Measure token use and elapsed time separately.
+Reported tokens cannot establish subscription usage or cost.
+
 The following milestones are proposed. Each needs its own release decision.
 
-## 0.8.0 — bounded autonomy
+## 0.8.0 — recover routine work safely
 
-[Experimental commands](docs/autonomy.md) cover one objective, local batches,
-parallel Operators, independent reviews, cancellation, recovery, cost
-thresholds and optional draft PRs.
+A developer should be able to identify a stop, repair its cause and continue
+the approved work without editing evidence, rebuilding the plan or repeating
+a completed stage. Use these three consumer cases as regression scenarios.
 
-1. Trial a low-risk local assignment with a real provider and dedicated account.
-   Test expired credentials, unsupported models, missing usage and cancellation.
-2. Exercise publication in a disposable repository with restricted credentials.
-   Simulate a moved target, lost response and competing branch creation.
-3. Trial the [adapter opt-in](docs/guide.md#adapter-autonomy-api-1) with a real consumer. Preserve its
-   issue validation, file restrictions, verifier and publication vetoes.
-   Keep adapters in guided mode until they pass the same contract tests.
-4. Validate [offline verification](docs/guide.md#offline-verification) with
-   real builds and document Operator credential and network profiles. Exact
-   file limits constrain the candidate patch. They cannot establish semantic
-   safety or prevent all effects of a permitted code change.
+| Trial | Observed stop | Expected recovery |
+| --- | --- | --- |
+| Numpad Star | Operator exhausted the session threshold before review | Authorize review of the verified candidate without another Operator |
+| Numeric entry | Host process disappeared during verification | Preserve the 0.7.1 verifier-only recovery path and original evidence |
+| Multilingual T9 | Operator received HTTP 401, produced no patch and reported no usage | Identify the affected login, guide renewal and explain what authority is needed for another attempt |
+
+### Delivery order and acceptance criteria
+
+1. **Authentication diagnostics and guided renewal.** Reproduce the missed
+   T9 authentication hint with sanitized provider events. Distinguish the
+   Operator slot from the host Reviewer and separate login failures from
+   model access, rate limits and quota. Guide renewal of only the affected
+   login, then repeat the [local preflight](docs/guide.md#short-commands).
+   Explain that local login status cannot guarantee provider acceptance.
+   Keep credentials and raw diagnostics private. Never switch accounts or
+   launch a paid probe automatically.
+2. **Safe recovery of unmetered attempts.** T9 recorded a started turn and
+   a failure. No patch and no usage report do not prove zero consumption.
+   Preserve the attempt, original grant and unknown usage. Count zero only
+   for a proven non-launch or valid zero report. Keep automatic retries
+   blocked on ambiguous execution. Define an explicit, audited path for
+   one fresh attempt when project policy permits uncertainty. Show which
+   session, epic and daily limits apply. A new session alone cannot clear
+   an epic or daily block. If a limit cannot be honored, explain the block.
+3. **Explicit retry and continuation.** Distinguish a new Operator attempt,
+   [verifier-only recovery](docs/guide.md#recover-an-interrupted-verification)
+   and review-only continuation. Preview the exact task, approval, files,
+   models, budgets and publication rights before authorization. Revalidate
+   the issue, base, policy and applicable evidence. A review-only grant
+   cannot dispatch work or corrections. Repeating a recovery request after
+   a restart must not duplicate a provider call or publish twice.
+4. **Actionable monitoring.** Give CLI and JSON consumers the failed stage,
+   affected role or slot, reason, evidence available, active limit and next
+   safe action. Distinguish pending, unavailable and reported zero usage.
+   Show when credentials have been repaired but a budget still blocks retry.
+5. **Cumulative accounting.** Show known totals and unknown attempts across
+   grants by role, including cached input and repeated work. Preserve existing
+   Operator-only limits. A Trial 2 replay must show 455,592 combined tokens
+   and 44,408 remaining against the original 500,000 allowance. In Trial 1,
+   a review admitted under a 50,000-token threshold reported 165,382 tokens.
+   Explain that [pre-call checks](docs/autonomy.md#limit-provider-calls-by-reported-usage)
+   cannot cap in-flight consumption. Never show an exact remaining balance
+   when usage is unknown.
+6. **Single-issue execution.** Accept one approved GitHub issue without
+   requiring an artificial parent and child. Reuse scoped approval, issue
+   revision checks, adapter vetoes, independent review, combined verification
+   and optional draft publication. Measure preparation time and interventions
+   through a CI-passing draft. Merging stays with the owner.
+
+Replay all three scenarios with deterministic fixtures. Assert provider call
+counts, preserved evidence, usage and authorization boundaries, including
+denied retries and stale approvals. Keep the fixtures free of consumer data.
+
+### Remaining release checks
+
+- Exercise expired credentials, unsupported models and cancellation with a
+  dedicated account. Simulate a moved target, lost publication response and
+  competing branch creation in a disposable repository.
+- Preserve [adapter policy checks](docs/guide.md#adapter-autonomy-api-1) for
+  issues, files, verification and publication. Keep other adapters in guided
+  mode until they pass the contract tests.
+- Validate [offline verification](docs/guide.md#offline-verification) with real
+  builds. Tell Operators which Git, network and build operations are available
+  and which checks the independent verifier owns.
+
+### Deferred until routine recovery works
+
+Revisit role reservations, more parallel scheduling and the following
+experiments after the six outcomes above are validated.
+
+- **Reduce Reviewer context without losing findings.** Measure tool calls,
+   repeated reads, cached and uncached input, output and elapsed time by role.
+   Compare current review with a concise evidence index on the same patches
+   and model settings. Retain access to all original evidence and independent
+   inspection. Require fewer reported tokens on matched runs with no loss of
+   seeded defect detection, including changed tests and inconsistent receipts.
+- **Test execution resilience independently of recovery.** Trial 2 resumed
+   under a temporary host service. The original termination cause is unknown.
+   Interrupt the terminal, coordinator and runner separately during verification.
+   Check lease ownership, cancellation, deadlines, orphan cleanup and restart.
+   Require a durable result or an actionable recovery path with no duplicate
+   Operator or inferred success. Use these tests to decide whether AURA needs
+   a supervisor or documented host service integration.
+- **Reduce verification time while preserving isolation.** Time candidate,
+   recheck and combined verification separately. Benchmark cold builds against
+   a trusted, immutable dependency seed with private writable storage per run.
+   Compare identical commits, images and checks. Test stale inputs and cache
+   contamination before generalizing beyond the consumer. Keep fresh independent
+   verification and verification of the exact integrated commit mandatory.
 
 ## 0.9.0 — usability and evaluation
 
