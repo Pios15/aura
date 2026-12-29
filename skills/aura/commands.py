@@ -18,7 +18,7 @@ from contracts import load_state
 from runtime import digest, image_id, local_docker, project_config, state_dir
 
 ISSUE_ACTIONS = {"preview-issues": [], "publish-issues": ["--publish"], "reconcile-issues": []}
-WORKFLOW_ACTIONS = ("plan", "approve", "dispatch", "status", "evidence", "recover", "reverify", "reconcile-pr", "review", "accept", "reject", "archive", "publish")
+WORKFLOW_ACTIONS = ("retry", "resume", "plan", "approve", "dispatch", "status", "evidence", "recover", "reverify", "reconcile-pr", "review", "accept", "reject", "archive", "publish")
 ROLE_ACTIONS = ("coordinator", "reviewer")
 ALIASES = {"run": "dispatch", "preview": "preview-issues", "create-issues": "publish-issues"}
 
@@ -73,7 +73,7 @@ def options(args, project, *, adapter=None):
         monitor.list_epics(state_dir(), project["github"].lower(), args.json)
         return None
     if action in ("plan", "preview-issues", "publish-issues"):
-        flags = ["--plan", args.file]
+        flags = ["--single-issue"] if getattr(args, "single_issue", False) else ["--plan", args.file]
         if action == "plan":
             flags.extend(["--image", project["image"]])
             if args.tokens is not None:
@@ -81,25 +81,33 @@ def options(args, project, *, adapter=None):
             if args.model:
                 flags.extend(["--model", args.model])
         return flags
-    if action in ("auto", "do"):
+    if action in ("auto", "do", "retry", "resume"):
         if project.get("adapter"):
             api = getattr(adapter, "AUTONOMY_API", None)
             if type(api) is not int or api != workflow.AUTONOMY_API:
                 raise ValueError("This adapter has no autonomous execution contract")
-            if action != "auto" or args.plan is not None:
+            if action == "do" or args.plan is not None:
                 raise ValueError("Adapters require an existing approved epic for auto")
         flags = ["--hours", str(args.hours), "--target", project["target"]]
+        if action in ("retry", "resume"):
+            flags.append(args.task)
+            if args.confirm is not None:
+                flags.extend(["--confirm", args.confirm])
+            if getattr(args, "accept_unknown", False):
+                flags.append("--accept-unknown")
         for path in args.allow or ():
             flags.extend(["--allow", path])
         if action == "auto":
             flags.extend(["--jobs", str(args.jobs)])
+            if args.preview:
+                flags.append("--preview")
             if args.shared_review:
                 flags.append("--shared-review")
         if args.session_tokens is not None:
             flags.extend(["--session-tokens", str(args.session_tokens)])
         if args.correct_once:
             flags.append("--correct-once")
-        if args.draft:
+        if getattr(args, "draft", False):
             flags.append("--draft")
         if action == "do":
             if args.slot < 1:
@@ -142,7 +150,7 @@ def options(args, project, *, adapter=None):
         if action in ("status", "watch"):
             try:
                 monitor.display(root, watch=action == "watch", interval=getattr(args, "interval", 2),
-                                machine=args.json)
+                                machine=args.json, volume_prefix=project["volume_prefix"])
             except KeyboardInterrupt:
                 pass  # The observer never owns or cancels an execution.
             return None
@@ -159,6 +167,13 @@ def options(args, project, *, adapter=None):
 def parse(argv):
     parser = argparse.ArgumentParser(prog="aura")
     subs = parser.add_subparsers(dest="action", required=True)
+    login = subs.add_parser("login").add_mutually_exclusive_group(required=True)
+    login.add_argument("--reviewer", action="store_true")
+    login.add_argument("--slot", type=int)
+    for action in ("retry", "resume"):
+        sub = subs.add_parser(action)
+        sub.add_argument("epic", type=int)
+        workflow_cli.continuation_options(sub, action)
     subs.add_parser("list").add_argument("--json", action="store_true")
     for action in ("auto", "do"):
         sub = subs.add_parser(action)
@@ -181,8 +196,9 @@ def parse(argv):
         if name == "watch":
             sub.add_argument("--interval", type=int, default=2, choices=range(1, 61), metavar="SECONDS")
         if name in ("preview", "create-issues", "plan"):
-            sub.add_argument("file", nargs="?", default="plan.json")
+            sub.add_argument("file", nargs="?")
         if name == "plan":
+            sub.add_argument("--single-issue", action="store_true")
             sub.add_argument("--tokens", type=int)
             sub.add_argument("--model")
         if name == "reconcile-pr":
@@ -200,6 +216,10 @@ def parse(argv):
             sub.add_argument("reason")
     args = parser.parse_args(argv)
     args.action = ALIASES.get(args.action, args.action)
+    if args.action == "plan" and args.single_issue and args.file is not None:
+        parser.error("--single-issue cannot take a plan file")
+    if hasattr(args, "file") and args.file is None:
+        args.file = "plan.json"
     workflow_cli.validate_grant_options(parser, args)
     if args.action == "auto" and args.epic is None and args.plan is None:
         parser.error("Choose an existing epic or provide --plan FILE for a new local plan")
@@ -229,6 +249,10 @@ def main(argv):
             return doctor(project, argv[1:])
         args = parse(argv)
         adapter = load_adapter(project)
+        if args.action == "login":
+            if not (sys.stdin.isatty() and sys.stdout.isatty() and sys.stderr.isatty()):
+                raise ValueError("Renew login in a private interactive terminal")
+            return preflight.renew_login(project, args.slot)
         flags = options(args, project, adapter=adapter)
         if flags is None:
             return

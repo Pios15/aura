@@ -6,6 +6,19 @@ import re
 from runtime import model_options
 
 
+def continuation_options(parser, action):
+    parser.add_argument("task")
+    parser.add_argument("--hours", type=float, required=True)
+    parser.add_argument("--session-tokens", type=int, required=True)
+    parser.add_argument("--confirm", metavar="PREVIEW_DIGEST")
+    if action == "retry":
+        parser.add_argument("--accept-unknown", action="store_true")
+    else:
+        parser.add_argument("--draft", action="store_true")
+    parser.set_defaults(draft=False, jobs=1, shared_review=False, plan=None, allow=None, correct_once=False,
+                        simple=False, title=None, tokens=None)
+
+
 def grant_options(auto, action):
     auto.add_argument("--hours", type=float, required=True)
     auto.add_argument("--allow", action="append", required=action == "do")
@@ -16,6 +29,7 @@ def grant_options(auto, action):
     auto.add_argument("--tokens", type=int)
     auto.add_argument("--title", help="Public title for a new local plan")
     if action == "auto":
+        auto.add_argument("--preview", action="store_true")
         auto.add_argument("--plan", type=Path)
         auto.add_argument("--jobs", type=int, default=1)
         auto.add_argument("--shared-review", action="store_true")
@@ -24,8 +38,10 @@ def grant_options(auto, action):
 
 
 def validate_grant_options(parser, args):
-    if args.action in ("auto", "do") and args.session_tokens is not None and args.session_tokens <= 0:
+    if args.action in ("auto", "do", "retry", "resume") and args.session_tokens is not None and args.session_tokens <= 0:
         parser.error("--session-tokens must be positive")
+    if args.action == "auto" and args.preview and args.plan is not None:
+        parser.error("--preview requires an existing epic")
     if args.action == "auto" and args.plan is None:
         if args.simple or args.title is not None or args.tokens is not None:
             parser.error("--simple, --title and --tokens require a new local plan")
@@ -44,7 +60,13 @@ def parse(argv=None):
         init.add_argument("--" + name, required=True)
     init.add_argument("--from-issues", action="store_true", help="Resolve every assignment from linked GitHub issues")
     init.add_argument("--base", default="HEAD")
-    init.add_argument("--plan", type=Path, required=True)
+    source = init.add_mutually_exclusive_group(required=True)
+    source.add_argument("--plan", type=Path)
+    source.add_argument("--single-issue", action="store_true")
+    for action in ("retry", "resume"):
+        sub = subs.add_parser(action)
+        continuation_options(sub, action)
+        sub.add_argument("--target", required=True)
     for action in ("auto", "do"):
         auto = subs.add_parser(action)
         grant_options(auto, action)

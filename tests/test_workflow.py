@@ -703,6 +703,53 @@ fi
         self.assertEqual(self.status()["tasks"]["docs"]["state"], "integrated")
         self.assertTrue(json.loads(self.flow("evidence"))["integrations"][0]["reverified"])
 
+    def test_resume_only_reviews_selected_candidate_and_binds_evidence(self):
+        plan = self.root / "plan.json"
+        task = dict(id="one", title="demo", scope="demo", acceptance="demo", verification="demo")
+        plan.write_text(json.dumps([task, dict(task, id="two")]))
+        from pathlib import Path
+        root = Path(self.flow("plan", "--plan", plan, "--image", "fixture", "--target", "main"))
+        for key in ("one", "two"):
+            self.flow("approve", key, "--volume", "test", "--allow", "result")
+        self.flow("dispatch", "--jobs", "1")
+        run = root / self.status()["tasks"]["one"]["runs"][-1]
+        args = ("resume", "one", "--hours", 1, "--session-tokens", 40, "--target", "main")
+        self.flow(*args, "--draft", ok=False)
+        self.flow("resume", "two", *args[2:], ok=False)
+        original = (root / "state.json").read_bytes()
+        preview = json.loads(self.flow(*args))
+        self.assertEqual(preview["operator_attempts"], 0)
+        self.assertEqual(preview["review_sessions"], 1)
+        evidence = run / "verify.log"
+        before = evidence.read_bytes()
+        evidence.write_bytes(before + b"changed")
+        self.flow(*args, "--confirm", preview["receipt"], ok=False)
+        self.assertEqual((root / "state.json").read_bytes(), original)
+        evidence.write_bytes(before)
+        self.flow(*args, "--confirm", preview["receipt"])
+        state = self.status()
+        self.assertEqual(state["tasks"]["one"]["state"], "integrated")
+        self.assertEqual(state["tasks"]["two"]["state"], "approved")
+        self.assertEqual(state["tasks"]["two"]["runs"], [])
+        self.assertEqual(len(state["review_sessions"]), 1)
+
+    def test_pending_usage_is_distinct_from_unavailable_or_reported_zero(self):
+        import monitor
+        from unittest.mock import patch
+        root = self.efficiency_plan()
+        self.flow("approve", "docs", "--volume", "test", "--allow", "result")
+        state = self.status()
+        task = state["tasks"]["docs"]
+        task.update(state="running", runs=["test"])
+        run = root / "test"
+        run.mkdir()
+        result = dict(status="running", stage="operator")
+        with patch("monitor.autonomy.active", return_value=True):
+            for expected, data in [("pending", result), ("unavailable", dict(result, usage=None)),
+                                   ("reported", dict(result, usage=dict(input_tokens=0, output_tokens=0)))]:
+                (run / "result.json").write_text(json.dumps(data))
+                self.assertEqual(monitor.snapshot(root, state)["tasks"]["docs"]["telemetry"], expected)
+
     def test_session_threshold_pauses_before_review_and_resumes_without_operator(self):
         from monitor import snapshot
         root = self.efficiency_plan()
@@ -718,6 +765,8 @@ fi
         self.flow(*args, 10)
         state = self.status()
         session = snapshot(root, state)["session"]
+        self.assertEqual(state["combined_usage"], dict(tokens=35, cached_input_tokens=12, grants=2,
+                         initial_session_threshold=12, difference_from_initial=-23, unknown_usage=0))
         self.assertEqual(session["usage"], dict(operators=0, reviews=1, tokens=23,
                                                cached_input_tokens=5, unknown_usage=0))
         self.assertEqual(state["usage"]["attempts"], 1)

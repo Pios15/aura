@@ -28,6 +28,10 @@ def operator_result(path):
         report = json.loads(path.read_bytes())
         if not isinstance(report, dict):
             return {}
+        if report.get("status") == "operator_failed" and not report.get("provider_hint"):
+            log = path.with_name("worker.log")
+            if log.is_file() and not log.is_symlink():
+                report["provider_hint"] = codex_provider.failure_hint(log)
         if "usage" not in report and interrupted_verification(report):
             log = path.with_name("worker.log")
             if log.is_file() and not log.is_symlink():
@@ -54,6 +58,18 @@ def reviewer_usage(state):
         for record in task.get("reviews", []):
             sessions.setdefault(record["session"], None)
     return dict(sessions=len(sessions), **summarize(sessions.values()))
+
+
+def combined_usage(state, operators, reviewers):
+    """Across all attempts and grants. The initial threshold is a reference only."""
+    total = {key: operators[key] + reviewers[key]
+             for key in ("tokens", "cached_input_tokens", "unknown_usage")}
+    grants = state.get("grants", [])
+    initial = grants[0].get("session_tokens") if grants else None
+    total.update(grants=len(grants), initial_session_threshold=initial,
+                 difference_from_initial=initial - total["tokens"]
+                 if initial and not total["unknown_usage"] else None)
+    return total
 
 
 def session_usage(state: dict, grant: dict) -> dict:

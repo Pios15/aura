@@ -16,6 +16,7 @@ import uuid
 
 import autonomy
 import codex_provider
+import continuation
 import ledger
 import local_plan
 import publication
@@ -25,7 +26,7 @@ import workflow_cli
 from contracts import (AttemptResult, Decision, STATE_VERSION, ambiguous_retry,
                        interrupted_verification, load_state, read_result)
 from issues import github, requests
-from usage import check_session_budget, reviewer_usage, usage_summary
+from usage import check_session_budget, combined_usage, reviewer_usage, usage_summary
 from runtime import LIMIT_DEFAULTS, DISPATCH_DEFAULTS, project_config, role_settings, worker_flags
 from runtime import claims, digest, file_digest, image_id, local_docker, output, save, state_dir
 
@@ -102,8 +103,23 @@ AUTONOMY_API = 1
 
 
 def initialize(args, root, policy=DEFAULT, *, local=None):
-    tasks = local.tasks if local else json.loads(args.plan.read_text())
-    plan = list(policy.render_issues(args.github, args.epic, tasks))
+    single = getattr(args, "single_issue", False)
+    if single:
+        if policy is DEFAULT:
+            issue = github(f"repos/{args.github}/issues/{args.epic}")
+        else:
+            reader = getattr(policy, "single_issue", None)
+            if not callable(reader):
+                raise ValueError("Adapter must opt into single-issue planning")
+            issue = reader(args.github, args.epic)
+        if (issue.get("number") != args.epic or "pull_request" in issue or issue.get("state") != "open"
+                or any(not isinstance(issue.get(k), str) or not issue[k].strip() for k in ("title", "body"))):
+            raise ValueError("Expected an open issue with a title and description")
+        tasks = [dict(id="issue", issue=args.epic)]
+        plan = [(None, issue["title"], issue["body"])]
+    else:
+        tasks = local.tasks if local else json.loads(args.plan.read_text())
+        plan = list(policy.render_issues(args.github, args.epic, tasks))
     target = args.target
     git(args.repo, "check-ref-format", "refs/heads/" + target)
     base = output("git", "-C", str(args.repo), "rev-parse", "--verify", "--end-of-options",
@@ -119,13 +135,13 @@ def initialize(args, root, policy=DEFAULT, *, local=None):
         config["limits"]["tokens_per_epic"] = args.tokens
     image = image_id(local_docker(), args.image)
     children = []
-    if args.from_issues:
+    if args.from_issues and not single:
         endpoint = f"repos/{args.github}/issues/{args.epic}/sub_issues"
         children = [issue for page in github("--paginate", endpoint) for issue in page]
     records = {}
     for task, (marker, title, body) in zip(tasks, plan):
         number = task.get("issue")
-        if args.from_issues:
+        if args.from_issues and not single:
             matches = [issue for issue in children if marker in (issue["body"] or "").splitlines()]
             if len(matches) != 1 or number not in (None, matches[0]["number"]):
                 raise ValueError(f"Expected one matching linked GitHub issue for {marker}")
@@ -152,6 +168,8 @@ def initialize(args, root, policy=DEFAULT, *, local=None):
              simple_operator=config["simple_operator"], dispatch=config["dispatch"],
              policy=policy.name, limits=config["limits"], operator_flags=policy.configure_operator().flags(),
              tasks=records, created=now(), plan_approver=os.getuid())
+        if single:
+            state["single_issue"] = True
         if local:
             state["local_objective"] = True
             state["public_title"] = local.public_title
@@ -189,6 +207,8 @@ def approval(state, task, policy=DEFAULT):
         fields.append([task.get("worker"), task.get("reuse")])
     if state.get("schema_version") == STATE_VERSION:
         fields.extend([STATE_VERSION, task["id"], state["target"], state["reviewer"], state["dispatch"]])
+    if state.get("single_issue"):
+        fields.append({"single_issue": task["issue"]})
     if "verification_network" in state:
         fields.append({"verification_network": state["verification_network"]})
     if "allowed_files" in task:
@@ -245,6 +265,8 @@ def approve_task(root, state, task, args, policy):
         if args.reuse and files != task.get("allowed_files"):
             raise ValueError("Changing permitted files requires a fresh attempt without --reuse")
         task["allowed_files"] = files
+    if state.get("single_issue") and not task.get("allowed_files"):
+        raise ValueError("Approve the issue with exact --allow paths")
     task.pop("grant_required", None)
     if getattr(args, "grant_required", None):
         task["grant_required"] = args.grant_required
@@ -286,7 +308,7 @@ def approve_task(root, state, task, args, policy):
     task["approval"] = approval(state, task, policy)
 
 
-def check_budget(limits, period, attempts, count):
+def check_budget(limits, period, attempts, count, *, acknowledged_run=None):
     ceiling = limits["attempts_per_" + period]
     if ceiling and len(attempts) + count > ceiling:
         raise ValueError(f"{period} attempt limit reached")
@@ -294,10 +316,16 @@ def check_budget(limits, period, attempts, count):
     if ceiling and sum(a["cents"] for a in attempts) + count * limits["attempt_cost_cents"] > ceiling:
         raise ValueError(f"{period} estimated cost budget reached")
     ceiling = limits["tokens_per_" + period]
-    if ceiling:
-        usage = usage_summary(attempts)
-    if ceiling and (usage["unknown_usage"] or usage["tokens"] >= ceiling):
-        raise ValueError(f"{period} token threshold reached or usage unavailable")
+    if not ceiling:
+        return
+    usage = usage_summary(attempts)
+    if usage["tokens"] >= ceiling:
+        raise ValueError(f"{period} token threshold reached")
+    if usage["unknown_usage"]:
+        acknowledged = [a for a in attempts if Path(a["result"]).parent.name == acknowledged_run]
+        if (period != "epic" or usage["unknown_usage"] != 1 or len(acknowledged) != 1
+                or usage_summary(acknowledged)["unknown_usage"] != 1):
+            raise ValueError(f"{period} token threshold blocked: usage unavailable")
 
 
 def reserve_wave(root, state, queue, policy, *, durable=False, grant=None):
@@ -317,7 +345,14 @@ def reserve_wave(root, state, queue, policy, *, durable=False, grant=None):
             for entry in pending:
                 entry["grant_id"] = grant["id"]
         attempts = state.setdefault("attempts", [])
-        check_budget(limits, "epic", attempts, len(pending))
+        receipt = (grant or {}).get("continuation", {})
+        acknowledged = None
+        if receipt.get("acknowledge_unknown"):
+            if (receipt["action"] != "retry" or len(queue) != 1 or queue[0][0] != receipt["task"]
+                    or queue[0][1]["runs"][-1] != receipt["run"]):
+                raise ValueError("Retry does not match acknowledged attempt")
+            acknowledged = receipt["run"]
+        check_budget(limits, "epic", attempts, len(pending), acknowledged_run=acknowledged)
         with claims("daily-budget"):
             path = state_dir() / ("usage-" + now()[:10] + ".json")
             today = json.loads(path.read_text()) if path.exists() else []
@@ -370,7 +405,10 @@ def dispatch(root, state, jobs, retries, save_state, lease, policy=DEFAULT, *, o
         if task["state"] == "running":
             recover_task(root, state, task, policy)
             save_state()
-        if task["state"] != "approved" or task["volume"] in volumes:
+        receipt = (grant or {}).get("continuation", {})
+        retry = (receipt.get("action") == "retry" and receipt["task"] == key
+                 and task["state"] == "failed" and task["runs"][-1] == receipt["run"])
+        if (task["state"] != "approved" and not retry) or task["volume"] in volumes:
             continue
         if any(state["tasks"][dep]["state"] != "integrated" for dep in task["depends"]):
             continue
@@ -727,14 +765,47 @@ def autonomous(root, state, args, policy, persist, lease, until, session):
                  github=state["github"], target=state["target"], epic=state["epic"],
                  paths=paths, draft=args.draft, correct_once=args.correct_once, base=state["base"], head=state["head"],
                  approvals={key: t["approval"] for key, t in tasks.items() if "approval" in t})
+    if args.action in ("retry", "resume"):
+        task = tasks[args.task]
+        current(task, state, policy)
+        ref = None
+        if args.action == "resume":
+            if task["state"] != "review" or task.get("review") or not task["runs"]:
+                raise ValueError("Resume requires a verified candidate awaiting independent review")
+            ref, patch = approved_candidate(root, state, task, policy)
+            check_scope(root / "objects.git", ref.base, apply_tree(root, ref.base, patch), task["allowed_files"])
+        plan = continuation.prepare(root, state, args, grant, policy, ref)
+        if args.action == "retry":
+            limits = state["limits"]
+            if limits["attempts_per_task"] and len(task["runs"]) >= limits["attempts_per_task"]:
+                raise ValueError("Task attempt limit reached")
+            check_budget(limits, "epic", state["attempts"], 1,
+                         acknowledged_run=plan["run"] if plan["acknowledge_unknown"] else None)
+            with claims("daily-budget"):
+                path = state_dir() / ("usage-" + now()[:10] + ".json")
+                check_budget(limits, "day", json.loads(path.read_bytes()) if path.exists() else [], 1)
     if policy is not DEFAULT:
         grant.update(policy=policy.name, autonomy_api=AUTONOMY_API)
         authorize = getattr(policy, "authorize_session", None)
         if not callable(authorize) or authorize(deepcopy(state), deepcopy(grant)) is not True:
             raise ValueError("Project policy declined the autonomous session")
+        if grant.get("continuation", {}).get("acknowledge_unknown"):
+            permit = getattr(policy, "authorize_unmetered_retry", None)
+            if not callable(permit) or permit(deepcopy(state), deepcopy(grant)) is not True:
+                raise ValueError("Project policy must explicitly authorize an unmetered retry")
     # Validate once while holding the epic lease. Subsequent waves can only
     # advance this chain through integrate(), which checks each new commit.
     validate_integration(root, state, policy, complete=False)
+    if args.action == "auto" and args.preview:
+        for key, task in tasks.items():
+            if task.get("approval") != approval(state, task, policy):
+                raise ValueError(f"Missing or stale approval for {key}")
+            current(task, state, policy)
+        print(json.dumps(continuation.summary(state, grant), indent=2))
+        return 0
+    if "continuation" in grant and args.confirm is None:
+        print(json.dumps(plan, indent=2))
+        return 0
     with autonomy.session_lease(root, session):
         state.setdefault("grants", []).append(grant)
         persist()
@@ -808,7 +879,18 @@ def execute_grant(root, state, args, policy, persist, lease, until, grant):
             except failures as error:
                 park(group, error)
 
-    for wave in scheduler.waves(tasks, args.jobs):
+    if args.action == "retry":
+        task = tasks[args.task]
+        task.pop("blocked", None)
+        launch([args.task])
+        if task["state"] != "review":
+            raise ValueError("Retry did not yield a verified candidate. Inspect status.")
+        grant["completed"] = now()
+        persist()
+        return 0
+
+    waves = [[args.task]] if args.action == "resume" else scheduler.waves(tasks, args.jobs)
+    for wave in waves:
         if time.monotonic() >= until:
             raise autonomy.Expired()
         pending = []
@@ -859,8 +941,11 @@ def execute_grant(root, state, args, policy, persist, lease, until, grant):
             try:
                 if task["state"] == "failed":
                     report = root / task["runs"][-1] / "result.json"
-                    if report.exists() and json.loads(report.read_bytes()).get("status") == "scope_blocked":
+                    result = read_result(report.read_bytes()) if report.exists() else {}
+                    if result.get("status") == "scope_blocked":
                         raise ValueError("Candidate outside authorized scope")
+                    if result.get("provider_hint") == "authentication":
+                        raise ValueError(f"Operator login rejected. Run aura status {state['epic']} for renewal steps.")
                 if task["state"] != "review" or not task.get("review"):
                     raise ValueError("Execution incomplete. Inspect run evidence.")
                 record = task["review"]
@@ -876,7 +961,8 @@ def execute_grant(root, state, args, policy, persist, lease, until, grant):
             persist()
             if task["state"] == "integrated":
                 print(key, "integrated", flush=True)
-    if any(t["state"] != "integrated" for t in tasks.values()):
+    required = [tasks[args.task]] if args.action == "resume" else tasks.values()
+    if any(t["state"] != "integrated" for t in required):
         raise ValueError("Some assignments need attention. Publication withheld.")
     if args.draft:
         for task in tasks.values():
@@ -906,8 +992,8 @@ def main(policy=DEFAULT, argv=None):
                 print(root)
                 return 0
             path = root / "state.json"
-            if args.action in ("auto", "do"):
-                if policy is not DEFAULT and (args.action != "auto" or args.plan is not None
+            if args.action in ("auto", "do", "retry", "resume"):
+                if policy is not DEFAULT and (args.action == "do" or args.plan is not None
                                               or not policy.name or policy.name == DEFAULT.name):
                     raise ValueError("Custom autonomy requires an existing epic and a named project policy")
                 session = uuid.uuid4().hex
@@ -940,6 +1026,7 @@ def main(policy=DEFAULT, argv=None):
             if args.action == "status":
                 state["usage"] = usage_summary(state.get("attempts", []))
                 state["reviewer_usage"] = reviewer_usage(state)
+                state["combined_usage"] = combined_usage(state, state["usage"], state["reviewer_usage"])
                 print(json.dumps(state, indent=2))
                 return 0
             if args.action == "reconcile-pr":

@@ -19,6 +19,7 @@ HELP = """AURA · run from the project root
   aura install               Prepare the locked project on this host
   aura verify                Check the locked version and helper integrity
   aura doctor [--full] [--slot 1]  Check tools, Docker and optional login readiness
+  aura login --slot 1 | --reviewer  Renew one login interactively and recheck it
   aura update [VERSION]      Lock the latest main or a version tag
   aura update --local SHA    Lock a reviewed local AURA commit without fetching
   aura rollback              Restore the previous lock
@@ -28,10 +29,11 @@ HELP = """AURA · run from the project root
                              Start a reviewed local plan without issues
   aura auto 42 --hours 4 [--allow FILE] [--jobs 2 --shared-review]
                              [--session-tokens N] [--correct-once] [--draft]
-                             Run approved work under a compatible policy
+                             Run approved work or add --preview to inspect it
 
   aura preview 42            Preview assignments from plan.json
   aura create-issues 42      Create the reviewed GitHub issues
+  aura plan 42 --single-issue  Plan issue #42 directly as task issue
   aura plan 42               Plan assignments (optional --tokens 500000)
   aura approve 42 TASK       Approve execution [--allow FILE] [--simple] [--slot 2] [--reuse]
   aura run 42                Run approved assignments
@@ -41,6 +43,10 @@ HELP = """AURA · run from the project root
   aura watch 42 [--json]     Follow an active autonomous session
   aura cancel 42             Request cancellation of the current grant
   aura recover 42            Reconcile interrupted tasks without launching workers
+  aura retry 42 TASK --hours H --session-tokens N   Preview one new Operator attempt
+  aura resume 42 TASK --hours H --session-tokens N [--draft]  Preview review and integration
+                             Repeat with --confirm DIGEST to execute the preview
+                             Add --accept-unknown for an approved unmetered retry
   aura reverify 42 TASK      Recheck failed or interrupted verification once
   aura review 42 TASK...     Review related candidates together
   aura accept 42 TASK        Inspect and confirm the candidate

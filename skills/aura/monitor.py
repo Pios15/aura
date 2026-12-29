@@ -6,7 +6,7 @@ import time
 
 import autonomy
 from contracts import ambiguous_retry, interrupted_verification
-from usage import operator_result, reviewer_usage, session_usage, summarize, usage_summary
+from usage import combined_usage, operator_result, reviewer_usage, session_usage, summarize, usage_summary
 
 HINTS = {
     "authentication": "check login",
@@ -49,7 +49,7 @@ def attempt_reports(root, runs):
         yield operator_result(root / name / "result.json")
 
 
-def snapshot(root, state, now=None):
+def snapshot(root, state, now=None, *, volume_prefix=None):
     now = now or datetime.now(timezone.utc)
     grant = (state.get("grants") or [{}])[-1]
     active = autonomy.active(root, grant)
@@ -83,30 +83,60 @@ def snapshot(root, state, now=None):
         item["repeat_usage"] = summarize(report.get("usage") for report in reports[1:])
         if reports:
             result = reports[-1]
+            pending = (active and task["state"] == "running" and not task.get("stage")
+                       and result.get("status") == "running" and "usage" not in result)
+            telemetry = "reported"
+            if pending:
+                telemetry = "pending"
+            elif summarize([result.get("usage")])["unknown_usage"]:
+                telemetry = "unavailable"
+            item["telemetry"] = telemetry
             item["last_result"] = result.get("status", "unavailable")
             if (task["state"] in ("failed", "interrupted") and "recheck" not in task
-                    and interrupted_verification(result)):
+                    and (interrupted_verification(result) or result.get("status") == "verification_failed")):
                 item["next_action"] = "inspect_then_reverify"
+            if (task["state"] == "review" and not task.get("review") and not active
+                    and task.get("allowed_files") and not task.get("stage")):
+                item["continuation"] = "resume"
             if task.get("recheck"):
                 item["reverification"] = "passed" if task["state"] in ("review", "integrated", "rejected") else task["state"]
             if task["state"] == "running" and not task.get("stage"):
                 stage = result.get("stage", "snapshot")
             if task["state"] == "failed" and result.get("status") == "operator_failed":
+                if task.get("allowed_files") and "reuse" not in task and task.get("run_base") == state["head"]:
+                    item["continuation"] = "retry"
                 hint = result.get("provider_hint")
                 if isinstance(hint, str) and hint in HINTS:
                     item["operator_hint"] = hint
+                    volume = task.get("volume", "")
+                    if volume_prefix and volume.startswith(volume_prefix):
+                        slot = volume[len(volume_prefix):]
+                        if slot.isascii() and slot.isdecimal() and not slot.startswith("0"):
+                            item["slot"] = int(slot)
+                    if hint == "authentication":
+                        item["next_action"] = "renew_operator_login_then_inspect_retry"
             hint = task.get("review_hint")
             if task["state"] == "review" and isinstance(hint, str) and hint in HINTS:
                 item["reviewer_hint"] = hint
+                if hint == "authentication":
+                    item["next_action"] = "renew_reviewer_login_then_resume"
         item["stage"] = stage
         tasks[key] = item
     pub = state.get("publication", {})
+    operators = usage_summary(state.get("attempts", []))
+    reviewers = reviewer_usage(state)
     return dict(schema=1, reservation_pending=(root / "reservation.json").exists(), github=state["github"], epic=state["epic"], head=state["head"],
                 target=state["target"], session=session, active=active, tasks=tasks,
                 verification_network=state.get("verification_network", "default"),
                 publication=pub.get("url"), publication_pending=bool(pub and not pub.get("url")),
-                usage=usage_summary(state.get("attempts", [])), reviewer_usage=reviewer_usage(state),
+                usage=operators, reviewer_usage=reviewers, combined_usage=combined_usage(state, operators, reviewers),
                 token_threshold=state.get("limits", {}).get("tokens_per_epic", 0))
+
+
+def token_display(usage):
+    if usage["unknown_usage"] and not usage["tokens"]:
+        return "unknown"
+    return f"{usage['tokens']:,}" + (" known" if usage["unknown_usage"] else "")
 
 
 def render(data):
@@ -124,7 +154,7 @@ def render(data):
             usage = session["usage"]
             ceiling = session["token_threshold"]
             limit = f" of {ceiling:,}" if ceiling else ""
-            lines.append(f"Session {usage['tokens']:,}{limit} reported tokens across both roles"
+            lines.append(f"Session {token_display(usage)}{limit} reported tokens across both roles"
                          f" · {usage['unknown_usage']} unmetered")
             if session["token_stop"]:
                 lines.append("Session stopped new provider calls · " + session["token_stop"].replace("_", " "))
@@ -132,16 +162,24 @@ def render(data):
         parts = [key, task["stage"], f"{task['attempts']} attempts"]
         if task["attempts"]:
             usage = task["operator_usage"]
-            parts.append(f"{usage['tokens']:,} reported Operator tokens")
+            if task["telemetry"] != "reported":
+                parts.append("latest usage " + task["telemetry"])
+            if usage["tokens"] or not usage["unknown_usage"]:
+                parts.append(f"{usage['tokens']:,} reported Operator tokens")
             if task["attempts"] > 1:
                 repeat = task["repeat_usage"]
-                parts.append(f"{repeat['tokens']:,} after first attempt")
+                parts.append(f"{token_display(repeat)} after first attempt")
             if usage["unknown_usage"]:
                 parts.append(f"{usage['unknown_usage']} unmetered")
         for role in ("operator", "reviewer"):
             hint = task.get(role + "_hint")
             if hint:
                 parts.append(role.title() + " · " + HINTS[hint])
+                if hint == "authentication":
+                    if role == "reviewer":
+                        parts.append("aura login --reviewer")
+                    elif task.get("slot"):
+                        parts.append(f"aura login --slot {task['slot']}")
         if task.get("reverification"):
             parts.append("reverification " + task["reverification"])
         if task["verdict"]:
@@ -155,8 +193,12 @@ def render(data):
         elif task["next_action"] not in ("wait", "complete"):
             parts.append(task["next_action"].replace("_", " "))
         lines.append("  ".join(parts))
+        if task.get("continuation"):
+            lines.append(f"  Preview with aura {task['continuation']} {data['epic']} {key} --hours HOURS --session-tokens N")
+        if task["next_action"] == "inspect_then_reverify":
+            lines.append(f"  After inspection run aura reverify {data['epic']} {key}")
     usage = data["usage"]
-    lines.append(f"Operators {usage['tokens']:,} tokens · {usage['cached_input_tokens']:,} cached input"
+    lines.append(f"Operators {token_display(usage)} tokens · {usage['cached_input_tokens']:,} cached input"
                  f" · {usage['unknown_usage']} unmetered · {usage['estimated_cents']} estimated cents")
     if data["token_threshold"]:
         remaining = max(0, data["token_threshold"] - usage["tokens"])
@@ -164,8 +206,13 @@ def render(data):
                      else f"{remaining:,} remaining before next wave check")
     reviews = data["reviewer_usage"]
     if reviews["sessions"]:
-        lines.append(f"Reviewers {reviews['tokens']:,} tokens · {reviews['cached_input_tokens']:,} cached input"
+        lines.append(f"Reviewers {token_display(reviews)} tokens · {reviews['cached_input_tokens']:,} cached input"
                      f" · {reviews['sessions']} sessions · {reviews['unknown_usage']} unmetered")
+    total = data["combined_usage"]
+    lines.append(f"All grants · {token_display(total)} tokens · {total['unknown_usage']} unmetered")
+    if total["difference_from_initial"] is not None:
+        lines.append(f"Initial session threshold minus cumulative usage: {total['difference_from_initial']:,}"
+                     " (reference only)")
     if data["publication"]:
         lines.append(data["publication"])
     elif data["publication_pending"]:
@@ -173,12 +220,12 @@ def render(data):
     return "\n".join(lines)
 
 
-def display(root, *, watch=False, interval=2, machine=False):
+def display(root, *, watch=False, interval=2, machine=False, volume_prefix=None):
     """Emit snapshots on change. End when the monitored session releases its lease."""
     previous = None
     while True:
         state = json.loads((root / "state.json").read_bytes())
-        data = snapshot(root, state)
+        data = snapshot(root, state, volume_prefix=volume_prefix)
         line = json.dumps(data, sort_keys=True) if machine else render(data)
         if line != previous:
             print(line, flush=True)

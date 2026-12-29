@@ -1,5 +1,6 @@
 """Codex command construction, structured replies and advisory usage events."""
 import json
+import re
 from pathlib import Path
 import tempfile
 from typing import Optional
@@ -100,8 +101,10 @@ def failure_hint(log: Path) -> Optional[str]:
             if not isinstance(error, dict) or not isinstance(error.get("message"), str):
                 continue
             message = error["message"].lower()
-        if any(s in message for s in ("401 unauthorized", "refresh token", "token expired",
-                                     "authentication failed", "please log in", "not logged in")):
+        unauthorized = re.search(r"\b401\b", message) and any(
+            word in message for word in ("unauthorized", "http", "status"))
+        if unauthorized or any(s in message for s in ("refresh token", "token expired",
+                                                       "authentication failed", "please log in", "not logged in")):
             return "authentication"
         if "model" in message and any(s in message for s in (
                 "not supported", "unsupported", "does not exist", "do not have access", "model_not_found")):
