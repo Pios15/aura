@@ -5,7 +5,7 @@ import subprocess
 import tempfile
 import uuid
 
-from runtime import bounded, claims, output
+from runtime import bounded, claims, image_id, local_docker, output
 
 REVIEW_FLAGS = ("--json", "--ephemeral", "--ignore-user-config", "--ignore-rules",
                 "--skip-git-repo-check", "--output-schema", "--output-last-message")
@@ -72,14 +72,43 @@ def full(project, docker, image, slots):
         raise ValueError("Expected a committed verifier file")
     print("Found verifier on local target", target)
     failures = []
-    for label, check in [("Host Reviewer", check_reviewer)] + [
-            (f"Operator slot {slot}", lambda n=slot: check_slot(docker, image, project["volume_prefix"] + str(n)))
-            for slot in slots]:
+    for slot in [None, *slots]:
+        label = "Host Reviewer" if slot is None else f"Operator slot {slot}"
         try:
-            check()
+            if slot is None:
+                check_reviewer()
+            else:
+                check_slot(docker, image, project["volume_prefix"] + str(slot))
             print(label, "CLI and local login detected")
         except (ValueError, OSError, subprocess.SubprocessError) as error:
-            failures.append(f"{label} failed. {error}")
+            renewal = ""
+            if "Codex login" in str(error):
+                option = "--reviewer" if slot is None else f"--slot {slot}"
+                renewal = f". Renew with aura login {option}"
+            failures.append(f"{label} failed. {error}{renewal}")
     print("Unverified: credential expiry, model access, quota, nested sandbox and remote writes.")
     if failures:
         raise ValueError("\n".join(failures))
+
+
+def renew_login(project, slot):
+    """Use the provider's interactive flow. Never read or copy login material."""
+    if slot is None:
+        subprocess.run(["codex", "login", "--device-auth"], check=True)
+        check_reviewer()
+    else:
+        volume = project["volume_prefix"] + str(slot)
+        if slot < 1 or not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.-]+", volume):
+            raise ValueError("Invalid Operator slot")
+        docker = local_docker()
+        image = image_id(docker, project["image"])
+        with claims("volume:" + volume):
+            subprocess.run([*docker, "volume", "inspect", volume], check=True,
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=15)
+            subprocess.run([*docker, "run", "--rm", "-it", "--pull=never", "--log-driver=none",
+                            "--cap-drop=ALL", "--security-opt=no-new-privileges", "--user", "1000:1000",
+                            "--mount", f"type=volume,source={volume},target=/codex-home,volume-nocopy",
+                            "--env", "CODEX_HOME=/codex-home", "--entrypoint", "codex",
+                            image, "login", "--device-auth"], check=True)
+        check_slot(docker, image, volume)
+    print("Local login detected. Provider access and quota remain unverified. No work resumed.")

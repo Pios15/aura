@@ -63,6 +63,20 @@ class PolicyTests(Fixture):
             check_budget(limits, "epic", attempts, 1)
         check_budget(dict(limits, tokens_per_epic=11), "epic", attempts, 1)
 
+    def test_unknown_acknowledgement_is_exact_and_preserves_known_limits(self):
+        limits = dict(LIMIT_DEFAULTS, tokens_per_epic=10, tokens_per_day=10)
+        attempts = [dict(result=str(self.root / name / "result.json"), cents=0)
+                    for name in ("failed", "other")]
+        check_budget(limits, "epic", attempts[:1], 1, acknowledged_run="failed")
+        for period, items in (("epic", attempts), ("epic", attempts[1:]), ("day", attempts[:1])):
+            with self.assertRaisesRegex(ValueError, "usage unavailable"):
+                check_budget(limits, period, items, 1, acknowledged_run="failed")
+        report = Path(attempts[1]["result"])
+        report.parent.mkdir()
+        report.write_text(json.dumps(dict(usage=dict(input_tokens=10, output_tokens=0))))
+        with self.assertRaisesRegex(ValueError, "threshold reached"):
+            check_budget(limits, "epic", attempts, 1, acknowledged_run="failed")
+
     def test_limits_and_operator_only_options(self):
         config = self.repo / ".aura/config.json"
         for invalid in (dict(stage_seconds=0), dict(tokens_per_day=True), dict(daily_budget_cents=5)):

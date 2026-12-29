@@ -44,7 +44,10 @@ def find(state, github):
 
 def request(state, draft):
     links = " ".join(f"#{t['issue']}" for t in state["tasks"].values() if t["issue"])
-    if state.get("local_objective"):
+    if state.get("single_issue"):
+        title = f"Resolve issue #{state['epic']}"
+        summary = f"Issue #{state['epic']}"
+    elif state.get("local_objective"):
         title = state.get("public_title", f"AURA change {state['epic']}")
         summary = "Scoped local assignment"
     else:

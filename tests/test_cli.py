@@ -248,6 +248,123 @@ esac
         self.assertEqual(self.aura("archive", epic).returncode, 0)
         self.assertEqual(json.loads(self.aura("list", "--json").stdout)["epics"], [])
 
+    def failed_login(self, *limits):
+        subprocess.run(["git", "branch", "-M", "main"], cwd=self.repo, check=True, env=self.env)
+        self.assertEqual(self.aura("install").returncode, 0)
+        self.tool("codex", """#!/bin/sh
+cat >/dev/null
+echo '{"type":"turn.failed","error":{"message":"HTTP 401: Unauthorized private-account"}}'
+exit 1
+""")
+        r = self.aura("do", "private objective", "--epic", "77", "--allow", "result",
+                      "--hours", "1", "--slot", "2", "--session-tokens", "500", *limits)
+        self.assertNotEqual(r.returncode, 0)
+        return self.root / "state/aura" / digest(b"workflow:owner/project:77")
+
+    def test_scoped_login_retry_and_review_receipts(self):
+        root = self.failed_login("--tokens", "500")
+        state = root / "state.json"
+        original = state.read_bytes()
+        previous = root / json.loads(original)["tasks"]["objective"]["runs"][0]
+        # An older runner had no category for this form of HTTP 401.
+        report = previous / "result.json"
+        data = json.loads(report.read_bytes())
+        self.assertEqual(data.pop("provider_hint"), "authentication")
+        report.write_text(json.dumps(data))
+        old = {p: p.read_bytes() for p in previous.iterdir()}
+        status = self.aura("status", "77")
+        self.assertIn("aura login --slot 2", status.stdout)
+        self.assertNotIn("private", status.stdout)
+        self.assertNotEqual(self.aura("login", "--slot", "2").returncode, 0)
+        self.tool("codex", """#!/bin/sh
+cat >/dev/null
+touch result
+echo '{"type":"turn.completed","usage":{"input_tokens":10,"output_tokens":2}}'
+""")
+        retry = ["retry", "77", "objective", "--hours", ".5", "--session-tokens", "500"]
+        preview = self.aura(*retry)
+        self.assertEqual(preview.returncode, 0, preview.stderr)
+        plan = json.loads(preview.stdout)
+        self.assertTrue(plan["acknowledge_unknown"])
+        self.assertIsNone(plan["reviewer"])
+        self.assertNotIn("private", preview.stdout)
+        confirm = ["--confirm", plan["receipt"]]
+        self.assertNotEqual(self.aura(*retry, *confirm).returncode, 0)
+        self.assertNotEqual(self.aura(*retry, "--accept-unknown", "--confirm", "other").returncode, 0)
+        self.assertEqual(state.read_bytes(), original)
+        result = self.aura(*retry, *confirm, "--accept-unknown")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        after = json.loads(state.read_bytes())
+        self.assertEqual(after["tasks"]["objective"]["state"], "review")
+        self.assertFalse(after.get("review_sessions"))
+        self.assertEqual(after["grants"][-1]["continuation"], plan)
+        self.assertNotEqual(self.aura(*retry, *confirm, "--accept-unknown").returncode, 0)
+        resume = ["resume", *retry[1:]]
+        preview = self.aura(*resume)
+        self.assertEqual(preview.returncode, 0, preview.stderr)
+        plan = json.loads(preview.stdout)
+        self.assertIsNone(plan["operator"])
+        receipt = ["--confirm", plan["receipt"]]
+        self.assertNotEqual(self.aura(*resume, *receipt, "--draft").returncode, 0)
+        self.assertNotEqual(self.aura(*resume, *receipt, "--correct-once").returncode, 0)
+        self.assertEqual(json.loads(state.read_bytes()), after)
+        result = self.aura(*resume, *receipt)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotEqual(self.aura(*resume, *receipt).returncode, 0)
+        final = json.loads(self.aura("status", "77", "--json").stdout)
+        self.assertEqual(final["usage"]["attempts"], 2)
+        self.assertEqual(final["reviewer_usage"]["sessions"], 1)
+        self.assertEqual(final["session"]["usage"]["operators"], 0)
+        self.assertEqual(final["tasks"]["objective"]["state"], "integrated")
+        self.assertEqual(final["tasks"]["objective"]["repeat_usage"]["tokens"], 12)
+        self.assertEqual(final["combined_usage"]["tokens"], 35)
+        self.assertEqual(final["combined_usage"]["unknown_usage"], 1)
+        self.assertIsNone(final["combined_usage"]["difference_from_initial"])
+        for path, data in old.items():
+            self.assertEqual(path.read_bytes(), data)
+
+    def test_retry_cannot_clear_daily_limit_or_use_partial_output(self):
+        (self.repo / ".aura/config.json").write_text(json.dumps({"limits": {"tokens_per_day": 250}}))
+        root = self.failed_login()
+        state = (root / "state.json").read_bytes()
+        retry = ["retry", "77", "objective", "--hours", ".5", "--session-tokens", "200"]
+        self.assertIn("day token threshold", self.aura(*retry).stderr)
+        run = root / json.loads(state)["tasks"]["objective"]["runs"][0]
+        (run / "worker-output.partial").write_bytes(b"unfinished")
+        self.assertIn("without candidate output", self.aura(*retry).stderr)
+        self.assertEqual((root / "state.json").read_bytes(), state)
+
+    def test_single_issue_without_child_or_plan(self):
+        subprocess.run(["git", "branch", "-M", "main"], cwd=self.repo, check=True, env=self.env)
+        self.assertEqual(self.aura("install").returncode, 0)
+        self.tool("gh", """#!/bin/sh
+test "$*" = "api --hostname github.com repos/owner/project/issues/42" || exit 99
+echo '{"number":42,"id":14,"title":"Fix","body":"Add result","state":"open","updated_at":"original"}'
+""")
+        result = self.aura("plan", "42", "--single-issue")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotEqual(self.aura("approve", "42", "issue").returncode, 0)
+        self.assertEqual(self.aura("approve", "42", "issue", "--allow", "result").returncode, 0)
+        cmd = ["auto", "42", "--hours", "1"]
+        before = self.aura("status", "42", "--json").stdout
+        preview = self.aura(*cmd, "--preview", "--session-tokens", "500", "--draft")
+        self.assertEqual(preview.returncode, 0, preview.stderr)
+        self.assertNotIn("Add result", preview.stdout)
+        summary = json.loads(preview.stdout)
+        self.assertTrue(summary["draft"])
+        self.assertEqual(summary["session_tokens"], 500)
+        self.assertEqual(summary["tasks"]["issue"]["paths"], ["result"])
+        self.assertEqual(before, self.aura("status", "42", "--json").stdout)
+        gh = self.bin / "gh"
+        original = gh.read_text()
+        gh.write_text(original.replace("original", "changed"))
+        self.assertNotEqual(self.aura(*cmd).returncode, 0)
+        self.assertEqual(json.loads(self.aura("status", "42", "--json").stdout)["usage"]["attempts"], 0)
+        gh.write_text(original)
+        result = self.aura(*cmd)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.aura("evidence", "42").returncode, 0)
+
     def test_invalid_do_does_not_leave_a_partial_plan(self):
         self.assertEqual(self.aura("install").returncode, 0)
         for option in (["--slot", "0"], ["--title", "one\ntwo"], ["--tokens", "0"]):
@@ -440,6 +557,67 @@ def run_aura(entry_dir, args):
         task = dict(id="docs", title="docs", scope="demo", acceptance="demo", verification="demo", issue=7)
         (self.repo / "plan.json").write_text(json.dumps([task]))
         self.assertEqual(self.aura("install").returncode, 0)
+
+    def test_adapter_retry_requires_explicit_opt_in_and_rechecks_issue(self):
+        self.install_project_policy()
+        self.env["ALLOW"] = "true"
+        self.assertIn("opt into single-issue", self.aura("plan", "7", "--single-issue").stderr)
+        self.assertEqual(self.aura("plan", "71", "--tokens", "500").returncode, 0)
+        self.assertEqual(self.aura("approve", "71", "docs", "--allow", "result").returncode, 0)
+        self.tool("codex", "#!/bin/sh\ncat >/dev/null\necho 'ERROR: HTTP 401' >&2\nexit 1\n")
+        flags = ["--hours", ".5", "--session-tokens", "200"]
+        self.assertNotEqual(self.aura("auto", "71", *flags).returncode, 0)
+        retry = ["retry", "71", "docs", *flags]
+        self.assertIn("explicitly authorize", self.aura(*retry).stderr)
+        adapter = self.repo / "policy.py"
+        adapter.write_text(adapter.read_text().replace("    def before_dispatch", """
+    def authorize_unmetered_retry(self, state, grant):
+        assert grant["continuation"]["task"] == "docs"
+        assert not grant["draft"] and not grant["correct_once"]
+        return os.environ.get("RETRY") == "yes"
+
+    def before_dispatch"""))
+        self.assertEqual(self.aura("install").returncode, 0)
+        self.assertIn("explicitly authorize", self.aura(*retry).stderr)
+        self.env["RETRY"] = "yes"
+        plan = self.aura(*retry)
+        self.assertEqual(plan.returncode, 0, plan.stderr)
+        retry.extend(["--accept-unknown", "--confirm", json.loads(plan.stdout)["receipt"]])
+        self.env["ISSUE_REV"] = "stale"
+        self.assertIn("revision changed", self.aura(*retry).stderr)
+        del self.env["ISSUE_REV"]
+        self.env["ALLOW"] = "false"
+        self.assertIn("declined", self.aura(*retry).stderr)
+        self.env["ALLOW"] = "true"
+        self.tool("codex", "#!/bin/sh\ncat >/dev/null\ntouch result\n")
+        result = self.aura(*retry)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        status = json.loads(self.aura("status", "71", "--json").stdout)
+        self.assertEqual(status["tasks"]["docs"]["state"], "review")
+        self.assertEqual(status["usage"]["attempts"], 2)
+        self.assertEqual(status["reviewer_usage"]["sessions"], 0)
+        self.assertNotIn("remote", (self.root / "hooks").read_text())
+
+    def test_login_targets_only_requested_slot_or_host(self):
+        import os
+        import preflight
+        from runtime import claims
+        with patch.dict(os.environ, self.env), patch("preflight.local_docker", return_value=["docker"]), \
+                patch("preflight.image_id", return_value="pinned"), patch("preflight.subprocess.run") as run, \
+                patch("preflight.check_slot") as slot, patch("preflight.check_reviewer") as host:
+            with claims("volume:test-2"), self.assertRaisesRegex(ValueError, "claim"):
+                preflight.renew_login(self.project, 2)
+            run.assert_not_called()
+            preflight.renew_login(self.project, 2)
+            self.assertEqual(run.call_count, 2)
+            flags = run.call_args.args[0]
+            self.assertIn("type=volume,source=test-2,target=/codex-home,volume-nocopy", flags)
+            self.assertEqual(flags[-3:], ["pinned", "login", "--device-auth"])
+            slot.assert_called_once_with(["docker"], "pinned", "test-2")
+            host.assert_not_called()
+            preflight.renew_login(self.project, None)
+            self.assertEqual(run.call_args.args[0], ["codex", "login", "--device-auth"])
+            host.assert_called_once_with()
 
     def test_adapter_autonomy_requires_declared_api_and_existing_scoped_plan(self):
         auto = ("auto", "71", "--hours", "1", "--allow", "result")

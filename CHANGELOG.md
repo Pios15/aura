@@ -1,3 +1,18 @@
+# AURA 0.8.0
+
+- Diagnose authentication failures by role and [renew one login](docs/guide.md#renew-a-login).
+- [Retry or resume a single task](docs/autonomy.md#retry-or-resume-one-task)
+  with a preview and a one-use confirmation. Missing consumption stays unknown.
+  A narrowly scoped exception for one failed Operator requires explicit consent.
+- Inspect cumulative reported usage and preview an existing autonomous plan
+  with `aura auto EPIC --hours HOURS --preview`.
+- [Plan one GitHub issue](docs/guide.md#run-one-github-issue) without a parent issue.
+
+Policy API 1 and existing approval hashes remain supported. Custom adapters
+must opt into direct issue intake and unmetered retry separately. Upgrade all
+helpers together, including `continuation.py`. Keep active workflows on their
+reviewed lock until their runners finish.
+
 # AURA 0.7.1
 
 - Recover a scoped candidate after losing the host process during verification.

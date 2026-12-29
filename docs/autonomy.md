@@ -155,6 +155,65 @@ is pending, resume with a fresh authorization and a new session threshold
 to reuse the candidate. AURA cannot measure remaining subscription time
 or enforce a provider billing cap.
 
+## Retry or resume one task
+
+Inspect `aura status EPIC` and the private evidence first. Run `aura recover
+EPIC` if a runner stopped without finalizing its state. Choose the narrowest
+operation that fits the evidence.
+
+| Situation | Command | Execution authorized |
+| --- | --- | --- |
+| Failed Operator, no candidate output | `aura retry` | One Operator attempt and candidate verification |
+| Interrupted or failed verification | [`aura reverify`](guide.md#recover-an-interrupted-verification) | One verifier-only check |
+| Verified candidate awaiting review | `aura resume` | One independent review, then integration and combined verification on approval |
+
+For `retry` and `resume`, supply the task, hours and a positive new session
+threshold. The first invocation prints a JSON preview. Inspect the paths,
+models, evidence, prior usage and permissions. Repeat the command with
+`--confirm` and its full `receipt` value to authorize it. The receipt binds
+the plan and current workflow state. A stale receipt cannot start another
+attempt. Both commands require scoped approvals, current issue revisions
+and a compatible autonomous policy.
+
+For example, after [renewing the failed login](guide.md#renew-a-login),
+preview one fresh attempt. The numbers below are examples.
+
+```sh
+aura retry 42 issue --hours 0.5 --session-tokens 200000
+```
+
+If `acknowledge_unknown` is true, the previous attempt may already have
+consumed tokens. Only proceed if the owner accepts that uncertainty. Add
+`--accept-unknown` to the confirmation in that case alone.
+
+```sh
+aura retry 42 issue --hours 0.5 --session-tokens 200000 --confirm DIGEST --accept-unknown
+```
+
+This exception applies to the missing epic usage of that one failed
+Operator run for one launch. The original receipt, attempt count, estimated
+cost and unknown consumption remain. Known threshold exhaustion, other
+unmetered attempts under an epic limit, daily limits and attempt limits
+still block dispatch. Later ordinary waves can still be blocked by the
+unknown. An authentication hint never grants this exception. A trusted
+adapter must explicitly [permit the retry](guide.md#trusted-project-policies-api-v1).
+
+Retry requires the original base to remain the workflow head, a final
+Operator failure manifest, an empty partial output and no patch. Corrections
+and reference reuse are excluded. It stops before review. To review a
+verified candidate, use a separate preview and its own receipt.
+
+```sh
+aura resume 42 issue --hours 0.5 --session-tokens 200000 --draft
+aura resume 42 issue --hours 0.5 --session-tokens 200000 --draft --confirm DIGEST
+```
+
+Resume never dispatches an Operator or requests automatic corrections.
+It leaves siblings untouched. Draft publication requires all other
+assignments to be integrated and still runs the normal publication gates.
+An existing verdict requires inspection, not an automatic second opinion.
+Use `auto` for broader continuation only when all eligible work is authorized.
+
 ## Observe and stop a session
 
 From a second terminal in the project use these commands.
@@ -177,6 +236,15 @@ For new sessions, `session.usage` shows Operator attempts, Reviewer
 sessions, combined tokens and unmetered calls belonging to that invocation.
 `session.token_stop` records a skipped call because usage was missing or
 the threshold was reached.
+
+`combined_usage` sums reported Operator and Reviewer usage across grants
+and guided work. `difference_from_initial` subtracts known usage from the
+first session threshold. It is a historical comparison and may be negative.
+It is null when that threshold was absent or any usage is unknown. A new
+grant does not reset cumulative usage. Each attempt with missing telemetry
+contributes to `unknown_usage`. The latest Operator `telemetry` distinguishes
+pending work under an active grant, unavailable reports and reported usage,
+including a valid zero.
 
 Each task's `operator_usage` counts all attempts. `repeat_usage` is the
 subset after the first attempt, including corrections. Both include

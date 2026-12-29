@@ -51,6 +51,10 @@ To explicitly authorize pushing a feature branch and opening a draft PR,
 add `--draft`. AURA never merges. Read the [authorization and recovery
 guide](docs/autonomy.md) before granting unattended access.
 
+For an existing GitHub issue, [plan it directly](docs/guide.md#run-one-github-issue)
+with `aura plan 42 --single-issue`. If work stops, [retry or resume one task](docs/autonomy.md#retry-or-resume-one-task)
+after checking `aura status 42`.
+
 ## Coordinate an epic
 
 For a reviewed local batch, [start the whole plan in one command](docs/autonomy.md#start-a-local-batch)

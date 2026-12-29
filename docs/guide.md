@@ -102,6 +102,45 @@ verifier success or GitHub write permissions. A full check returns nonzero
 if any selected slot or the Reviewer fails. Inspect the reported slot
 before replacing a login or changing models.
 
+## Run one GitHub issue
+
+Use an existing open issue with a title and description. Inspect both before
+approval. Its number identifies the local workflow, and its one task is
+named `issue`. No parent issue, child, marker or plan file is needed.
+
+```sh
+aura plan 42 --single-issue
+aura approve 42 issue --allow src/parser.py --allow tests/test_parser.py
+aura auto 42 --hours 1 --session-tokens 300000 --draft --preview
+```
+
+Check the preview and remove `--preview` to grant execution. Omit `--draft`
+for local integration only. Preview applies to existing plans. It checks
+approvals, policy, live issue revisions and existing integration evidence.
+It shows the effective models, files, limits and rights. It does not reserve
+capacity, test provider access or guarantee that dispatch will succeed.
+A changed issue requires a new plan. Custom adapters must opt into
+[single-issue intake](#trusted-project-policies-api-v1).
+
+## Renew a login
+
+Use `aura status EPIC` to identify the failed role. Authentication hints
+come from diagnostics and can be stale. Check the trusted project settings
+and image, then run only the command for the affected login in a private
+interactive terminal.
+
+```sh
+aura login --slot 2
+aura login --reviewer
+```
+
+The first command takes the Operator volume lock and runs device login in
+the configured local image with only the existing slot mounted. The second
+runs device login on the host. Keep device codes private. Each command
+checks the selected login locally. Neither resumes work or clears budget
+blocks. The [continuation guide](autonomy.md#retry-or-resume-one-task)
+explains how to request a new attempt.
+
 ## Keep small assignments economical
 
 Choose the profile during approval. Issue authors cannot select models.
@@ -488,6 +527,21 @@ when behavior changes and archive and replan affected workflows.
 | `validate_candidate(root, state, key, task, patch, approved_hash)` | Check the exact verified bytes before applying them to the integrated head. |
 | `before_publish(state, approved_head)` | Check the reviewed head after target validation and before push. |
 
+Two optional hooks extend the existing contract. Adapters using the
+short CLI should forward `retry` and `resume` to the same workflow and
+policy as `auto`. Preserve the supplied options, especially `--preview`
+and `--confirm`.
+
+- `single_issue(repo, number)` returns a mapping with the existing issue's
+  integer `number`, open `state`, `title` and `body`. Reject pull requests
+  and enforce project intake rules here. This path skips issue rendering.
+  AURA still calls `validate_issue` to pin and recheck the revision.
+- `authorize_unmetered_retry(state, grant)` must return exactly `True` in
+  addition to normal session approval. Inspect `grant["continuation"]`
+  for the selected task, run, evidence, cumulative usage and new authority.
+  Missing hooks deny the corresponding operation. Keep both session hooks
+  free of side effects because preview and confirmation each invoke them.
+
 Treat state and task dictionaries as read-only. Raise `ValueError` on refusal.
 Default hooks preserve the standard workflow. Operator options include a
 read-only image, home tmpfs, isolated Codex configuration and an explicit
@@ -583,7 +637,8 @@ The runner saves Operator usage when the worker log closes, before scope
 checks and verification. For interrupted 0.7.0 verification checkpoints
 without a usage field, AURA reads completed turns from the preserved worker
 log. It leaves the original manifest unchanged. Missing or malformed usage
-remains unmetered and blocks a threshold check.
+remains unmetered and blocks ordinary threshold checks. See the
+[one-attempt exception](autonomy.md#retry-or-resume-one-task).
 
 ## Version and upgrade boundaries
 
