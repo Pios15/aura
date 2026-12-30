@@ -2,6 +2,7 @@
 from dataclasses import asdict
 import json
 
+from operator_sandbox import check_receipt
 from contracts import read_result
 from runtime import digest, file_digest
 from usage import combined_usage, reviewer_usage, summarize, usage_summary
@@ -16,6 +17,7 @@ def failed_operator(root, state, task, assignment):
             raise ValueError("Missing or unsafe Operator evidence")
     raw = result.read_bytes()
     report = read_result(raw)
+    check_receipt(state, report)
     expected = dict(schema_version=1, status="operator_failed", stage="operator",
                     input_sha256=digest(assignment), base=state["head"], policy_base=state["base"],
                     image=state["image"], requested_worker=task.get("worker", state["worker"]),
@@ -78,6 +80,8 @@ def prepare(root, state, args, grant, policy, candidate):
                 or getattr(args, "failed_session", session) != session):
             raise ValueError("Waiting requires a matching provider limit in the latest blocked session")
         plan.update(wait_minutes=args.wait_minutes, provider_hint=stop[2], failed_session=session)
+    if "operator_sandbox" in grant:
+        plan["operator_sandbox"] = grant["operator_sandbox"]
     if "profile" in grant:
         plan["profile"] = grant["profile"]
     if correct:
@@ -102,6 +106,7 @@ def summary(state, grant):
                 policy=state["policy"], image=state["image"], verification_network=state["verification_network"],
                 paths=grant["paths"], tasks=tasks, jobs=grant["jobs"], hours=grant["hours"],
                 profile=grant.get("profile"), role_limits=grant["role_limits"],
+                operator_sandbox=grant.get("operator_sandbox"),
                 reviewer=state["reviewer"], shared_review=grant["shared_review"],
                 session_tokens=grant["session_tokens"], limits=state["limits"],
                 draft=grant["draft"], correct_once=grant["correct_once"], automatic_retries=0,

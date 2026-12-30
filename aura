@@ -19,6 +19,7 @@ HELP = """AURA · run from the project root
   aura install               Prepare the locked project on this host
   aura verify                Check the locked version and helper integrity
   aura doctor [--full] [--slot 1]  Check tools, Docker and optional login readiness
+                             --full accepts --epic ID or --operator-sandbox nested-v1
   aura login --slot 1 | --reviewer  Renew one login interactively and recheck it
   aura update [VERSION]      Lock the latest main or a version tag
   aura update --local SHA    Lock a reviewed local AURA commit without fetching
@@ -26,6 +27,7 @@ HELP = """AURA · run from the project root
 
   aura do 'OBJECTIVE' --profile standard --allow FILE [--simple] [--draft]
                              Choose --profile quick|standard|extended or --hours H
+                             New plans only: --operator-sandbox nested-v1 (Linux x86-64)
   aura auto --plan FILE --hours 4 --allow FILE [--jobs 2 --shared-review]
                              Start a reviewed local plan without issues
   aura auto 42 --hours 4 [--allow FILE] [--jobs 2 --shared-review]

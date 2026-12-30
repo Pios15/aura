@@ -5,6 +5,7 @@ import subprocess
 import tempfile
 import uuid
 
+from operator_sandbox import OperatorOptions, docker_options
 from runtime import bounded, claims, image_id, local_docker, output
 
 REVIEW_FLAGS = ("--json", "--ephemeral", "--ignore-user-config", "--ignore-rules",
@@ -61,17 +62,32 @@ def check_slot(docker, image, volume):
             subprocess.run([*docker, "rm", "-f", name], stdout=discard, stderr=discard, timeout=15)
 
 
-def check_sandbox(docker, image):
+def check_sandbox(docker, image, operator=OperatorOptions(read_only=True, isolated_codex=True)):
+    """Exercise the Operator filter without any credential or project mount."""
+    if operator.nested_bubblewrap:
+        raise ValueError("Cannot attest a legacy unconfined adapter with the filtered probe")
+    with docker_options(operator) as security:
+        _probe_shell(docker, image, security, operator.isolated_codex)
+
+
+def _probe_shell(docker, image, security, isolated):
     """Start a local Codex shell with no project, login mount or network."""
     name = "aura-sandbox-" + uuid.uuid4().hex
+    settings = ' -c sandbox_workspace_write.network_access=false' if isolated else ''
+    script = ("grep -Eq '^Seccomp:[[:space:]]+2$' /proc/self/status; "
+              "grep -Eq '^NoNewPrivs:[[:space:]]+1$' /proc/self/status; "
+              "grep -Eq '^CapEff:[[:space:]]+0+$' /proc/self/status; "
+              "mkdir -m 700 /tmp/home /tmp/work; cd /tmp/work; codex sandbox -- true; "
+              """codex sandbox -c 'sandbox_mode="workspace-write"'""" + settings +
+              " -- touch readiness; test -f readiness")
     cmd = [*docker, "run", "--rm", "--name", name, "--pull=never", "--log-driver=none",
-           "--network=none", "--read-only", "--cap-drop=ALL", "--security-opt=no-new-privileges",
-           "--user", "1000:1000", "--pids-limit=128", "--memory=1g", "--cpus=1",
-           "--tmpfs", "/tmp:rw,exec,nosuid,nodev,size=64m,mode=1777", "--workdir", "/tmp",
+           "--network=none", *security, "--cap-drop=ALL", "--security-opt=no-new-privileges",
+           "--user", "1000:1000", "--pids-limit=512", "--memory=4g", "--cpus=2",
+           "--tmpfs", "/tmp:rw,exec,nosuid,nodev,size=2g,mode=1777", "--workdir", "/tmp",
            "--tmpfs", "/codex-home:rw,exec,nosuid,nodev,size=64m,uid=1000,gid=1000,mode=0700",
            "--env", "HOME=/tmp/home", "--env", "CODEX_HOME=/codex-home", "--env", "TMPDIR=/tmp",
            "--entrypoint", "timeout", image, "-k", "2", "20", "sh", "-eu", "-c",
-           "mkdir -m 700 /tmp/home; codex sandbox -- true"]
+           script]
     with open(os.devnull, "wb") as discard, tempfile.TemporaryFile() as diagnostics:
         try:
             if bounded(cmd, subprocess.DEVNULL, discard, diagnostics, 30, 262144):
@@ -83,7 +99,7 @@ def check_sandbox(docker, image):
             subprocess.run([*docker, "rm", "-f", name], stdout=discard, stderr=discard, timeout=15)
 
 
-def full(project, docker, image, slots):
+def full(project, docker, image, slots, operator):
     target = "refs/heads/" + project["target"]
     try:
         output("git", "check-ref-format", target)
@@ -112,11 +128,13 @@ def full(project, docker, image, slots):
             failures.append(f"{label} failed. {error}{renewal}")
     if slot_ready:
         try:
-            check_sandbox(docker, image)
-            print("Operator shell sandbox started in the offline baseline container")
+            if operator is None:
+                raise ValueError("Use --epic with a planned adapter workflow to check its pinned Operator")
+            check_sandbox(docker, image, operator)
+            print(f"Operator sandbox {operator.sandbox} passed shell startup and scratch write")
         except (ValueError, OSError, subprocess.SubprocessError) as error:
             failures.append(f"Operator shell sandbox failed. {error}. Resolve this before dispatch.")
-    print("Unverified: credential expiry, model access, quota, adapter-specific runtime settings and remote writes.")
+    print("Unverified: credential expiry, model access, quota, live provider configuration and remote writes.")
     if failures:
         raise ValueError("\n".join(failures))
 

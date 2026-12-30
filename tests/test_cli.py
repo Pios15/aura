@@ -181,13 +181,83 @@ esac
         probes = [cmd for cmd in runs if "codex sandbox " in cmd]
         self.assertEqual(len(probes), len(cases))
         for probe in probes:
-            self.assertTrue(probe.rstrip().endswith("codex sandbox -- true"))
+            self.assertIn("codex sandbox -- true;", probe)
+            self.assertIn(" -- touch readiness; test -f readiness", probe)
             self.assertIn("--network=none", probe)
             self.assertIn("--read-only", probe)
             self.assertIn("--cap-drop=ALL", probe)
             self.assertIn("no-new-privileges", probe)
             for forbidden in ("--mount", "unconfined", "codex exec", "login status", "source=test-"):
                 self.assertNotIn(forbidden, probe)
+
+    def test_nested_profile_is_pinned_and_operator_only(self):
+        from operator_sandbox import PROFILE_SHA
+        from test_runner import DOCKER
+        self.doctor_fixture()
+        self.tool("docker", DOCKER.replace('case "$1" in', '''case "$1" in
+    create|run)
+        echo "$1" >> "$HOME/stages"
+        case "$*" in *unconfined*) exit 95;; esac
+        for flag in "$@"; do
+            case "$flag" in
+                --security-opt=seccomp=*)
+                    sha256sum "${flag#--security-opt=seccomp=}" | cut -d' ' -f1 >> "$HOME/stages";;
+            esac
+        done
+        case "$*" in
+            *"codex sandbox "*) exit "${SANDBOX_EXIT:-0}";;
+            *"codex login status"*) exit 0;;
+        esac;;
+esac
+case "$1" in'''))
+        self.tool("codex", """#!/bin/sh
+case "$*" in
+    "exec --help") echo '--json --ephemeral --ignore-user-config --ignore-rules --skip-git-repo-check --output-schema --output-last-message';;
+    "login status") exit 0;;
+    *) cat >/dev/null; touch result;;
+esac
+""")
+        args = ("do", "fixture", "--epic", "77", "--profile", "quick", "--allow", "result")
+        nested = ("--operator-sandbox", "nested-v1")
+        self.assertNotEqual(self.aura(*args, "--operator-sandbox", "unconfined").returncode, 0)
+        self.assertIsNone(json.loads(self.aura(*args, "--preview").stdout)["operator_sandbox"])
+        plan = json.loads(self.aura(*args, *nested, "--preview").stdout)
+        sandbox = dict(name="nested-v1", sha256=PROFILE_SHA)
+        self.assertEqual(plan["operator_sandbox"], sandbox)
+        stages = self.root / "stages"
+        self.env["SANDBOX_EXIT"] = "1"
+        denied = self.aura(*args, *nested)
+        self.assertNotEqual(denied.returncode, 0)
+        self.assertEqual(stages.read_text().splitlines(), ["run", PROFILE_SHA])
+        root = self.root / "state/aura" / digest(b"workflow:owner/project:77")
+        path = root / "state.json"
+        state = json.loads(path.read_bytes())
+        self.assertFalse(state.get("attempts"))
+        self.assertFalse(state["tasks"]["objective"]["runs"])
+        self.assertEqual(state["grants"][0]["operator_sandbox"], sandbox)
+        self.assertNotEqual(self.aura("auto", "77", "--profile", "quick", *nested).returncode, 0)
+        del self.env["SANDBOX_EXIT"]
+        for flags in (nested, ("--epic", "77")):
+            stages.write_text("")
+            probe = self.aura("doctor", "--full", *flags)
+            self.assertEqual(probe.returncode, 0, probe.stderr)
+            self.assertEqual(stages.read_text().splitlines(), ["run", "run", PROFILE_SHA])
+        stages.write_text("")
+        path.write_text(json.dumps(dict(state, operator_flags=[])))
+        self.assertNotEqual(self.aura("auto", "77", "--profile", "quick").returncode, 0)
+        self.assertEqual(stages.read_text(), "")
+        path.write_text(json.dumps(state))
+        result = self.aura("auto", "77", "--profile", "quick")
+        self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
+        # Probe and Operator use the same filter. Both verifiers use Docker defaults.
+        self.assertEqual(stages.read_text().splitlines(), ["run", PROFILE_SHA, "create", PROFILE_SHA, "run", "run"])
+        self.assertEqual(json.loads(self.aura("evidence", "77").stdout)["operator_sandbox"], sandbox)
+        task = json.loads(path.read_bytes())["tasks"]["objective"]
+        manifest = root / task["runs"][0] / "result.json"
+        report = json.loads(manifest.read_bytes())
+        self.assertEqual(report.pop("operator_seccomp_sha256"), PROFILE_SHA)
+        manifest.write_text(json.dumps(report))
+        self.assertNotEqual(self.aura("evidence", "77").returncode, 0)
 
     def test_full_doctor_respects_adapter_volume_claim(self):
         from runtime import claims

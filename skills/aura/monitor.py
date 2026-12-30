@@ -69,6 +69,8 @@ def snapshot(root, state, now=None, *, volume_prefix=None):
         session = dict(id=grant["id"], status="running" if active else status,
                        started=grant["started"], draft=grant["draft"], jobs=grant.get("jobs", 1),
                        shared_review=grant.get("shared_review", False))
+        if "operator_sandbox" in grant:
+            session["operator_sandbox"] = grant["operator_sandbox"]
         if "profile" in grant:
             session["profile"] = grant["profile"]
         if "role_limits" in grant:
@@ -183,6 +185,8 @@ def render(data):
         left = session.get("remaining_seconds")
         remaining = f" · {left}s remaining" if left is not None else ""
         lines.append(f"Autonomy {session['status']}{remaining} · up to {session['jobs']} concurrent")
+        if "operator_sandbox" in session:
+            lines.append("Operator sandbox " + session["operator_sandbox"]["name"])
         if "profile" in session:
             lines.append(f"Profile {session['profile']['name']} · {session['profile']['minutes']} minutes")
         if "usage" in session:

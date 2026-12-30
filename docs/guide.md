@@ -103,17 +103,17 @@ login commands stay private.
 
 Each slot probe uses the pinned local image with networking disabled and
 the existing login volume mounted read-only. Once a slot passes, a separate
-offline container runs `codex sandbox -- true` once for that image.
+offline container runs `codex sandbox -- true` and a sandboxed scratch write.
 It has an empty temporary Codex home, no login volume and no project mount.
 Neither check runs an assignment or requests model inference.
 
-A failed shell probe makes `doctor --full` exit nonzero. A namespace denial
-means the baseline container could not start a sandboxed command. Inspect
-the host and image configuration before dispatch. Renewing a login cannot
-fix this error. The probe keeps Docker's default seccomp policy and does
-not reproduce adapter-specific overrides. Check custom policies separately.
-Run this check explicitly before authorizing work, especially after changing
-the image, Codex version or host. Dispatch does not run it automatically.
+A failed shell probe makes `doctor --full` exit nonzero. Inspect the host and
+image configuration before dispatch. Renewing a login cannot fix a namespace
+denial. Keep Docker's default filter unless the owner explicitly approves the
+[filtered nested Operator profile](sandbox.md). Use `--full --epic ID` to
+check a planned workflow's pinned Operator settings, including adapters.
+The nested profile repeats the offline shell check before reserving work.
+Run the default check explicitly before authorizing work.
 
 A local login can still be expired. The probe cannot establish account
 quota, model access, verifier success or GitHub write permissions. A full
@@ -561,10 +561,11 @@ and `--confirm`.
 
 Treat state and task dictionaries as read-only. Raise `ValueError` on refusal.
 Default hooks preserve the standard workflow. Operator options include a
-read-only image, home tmpfs, isolated Codex configuration and an explicit
-`nested_bubblewrap` switch. That switch removes Docker's seccomp filter for
-the Operator and increases kernel exposure. Use it only where nested
-Bubblewrap requires it. Verification retains Docker's default filter.
+read-only image, home tmpfs and isolated Codex configuration. Use
+[the filtered profile](sandbox.md) for approved nested sandbox execution.
+The legacy `nested_bubblewrap` switch removes Docker's seccomp filter for
+the Operator and cannot be combined with the filtered profile. Verification
+retains Docker's default filter.
 
 ### Adapter autonomy API 1
 

@@ -1,5 +1,8 @@
 # AURA 0.8.2 (unreleased)
 
+- Opt into a [filtered nested Operator sandbox](docs/sandbox.md) at planning
+  time on Linux x86-64. The default and verifier isolation stay unchanged.
+  Adapter readiness checks now require a pinned epic.
 - [Submit a background job](docs/autonomy.md#keep-working-after-closing-a-terminal)
   with a private log and the usual approval checks. No automatic restarts.
 - Observe and cancel a confirmed provider wait from another terminal.
@@ -12,8 +15,7 @@
   [bounded evidence index](docs/autonomy.md#review-and-recovery). Actual
   token savings and review quality need matched live trials.
 
-Update both the launcher and locked helpers for background execution and
-wait monitoring. Existing workflow state and approval hashes are supported.
+Update the launcher and all locked helpers, including `operator_sandbox.py`. Existing workflow state and approval hashes are supported.
 
 # AURA 0.8.1
 

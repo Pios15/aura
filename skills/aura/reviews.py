@@ -4,6 +4,7 @@ import hashlib
 import json
 from typing import Optional
 
+from operator_sandbox import check_receipt
 from contracts import interrupted_verification, read_result
 from runtime import digest, file_digest
 
@@ -35,6 +36,7 @@ def _original(root, state, task, assignment, status):
     run = root / name
     raw = (run / "result.json").read_bytes()
     result = read_result(raw)
+    check_receipt(state, result)
     patch = (run / "changes.patch").read_bytes()
     if status == "recheck":
         status = "verification_failed"
@@ -89,7 +91,8 @@ def candidate(root, state, task, assignment):
     if task.get("recheck_interrupted") and (
             check.get("tree") != report["tree"] or "verification_network" not in check):
         raise ValueError("Reverification snapshot changed")
-    if (check.get("verification_network", "default") != state.get("verification_network", "default")
+    if ("operator_seccomp_sha256" in check
+            or check.get("verification_network", "default") != state.get("verification_network", "default")
             or any(check.get(k) != v for k, v in expected.items())
             or (directory / "changes.patch").read_bytes() != patch):
         raise ValueError("Reverification failed or evidence changed")

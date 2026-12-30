@@ -93,3 +93,11 @@ command. Confirm startup through `aura list` and `aura status EPIC`. Keep the
 log private. A successful submission does not prove execution. Use
 `aura cancel EPIC` to stop a live wait or grant. If the host cannot sustain
 the wait, say so. Never treat a project budget stop as a provider reset.
+
+
+Keep Docker's default isolation unless the owner explicitly authorizes
+`--operator-sandbox nested-v1` for a new plan after reviewing docs/sandbox.md.
+A namespace denial is a stop. Never relax isolation automatically. Check
+`aura doctor --full --operator-sandbox nested-v1` before using the profile.
+For planned workflows use `aura doctor --full --epic ID` with the intended
+slots. Never transfer an Operator filter to a verifier.

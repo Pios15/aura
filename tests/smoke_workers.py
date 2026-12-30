@@ -14,6 +14,7 @@ SRC = Path(__file__).resolve().parents[1] / "skills/aura"
 sys.path.insert(0, str(SRC))
 from runtime import digest, image_id, local_docker
 from preflight import check_sandbox, check_slot
+from operator_sandbox import OperatorOptions
 
 SAMPLES = {
     "python": ("check.py", "assert 2 + 2 == 4\n", "python3 check.py"),
@@ -23,7 +24,7 @@ SAMPLES = {
 }
 
 
-def autonomous_smoke(root, repo, name):
+def autonomous_smoke(root, repo, name, nested=False):
     """Use a deterministic host reviewer. Do not contact a provider or GitHub."""
     reviewer = root / "codex"
     reviewer.write_text("""#!/usr/bin/env python3
@@ -44,12 +45,15 @@ out.write_text(json.dumps(dict(objective=dict(verdict="approved", findings="Fixt
     reviewer.chmod(0o700)
     env = dict(os.environ, PATH=str(root) + os.pathsep + os.environ["PATH"],
                XDG_STATE_HOME=str(root / "state"))
+    number = "2" if nested else "1"
     cmd = [sys.executable, "-B", str(SRC / "workflow.py"), "--github", "fixture/sample",
-           "--epic", "1", "do", "--objective", "Create worker-result containing ok.",
+           "--epic", number, "do", "--objective", "Create worker-result containing ok.",
            "--image", name, "--volume", name, "--hours", "0.1", "--target", "main",
            "--allow", "worker-result"]
+    if nested:
+        cmd.extend(["--operator-sandbox", "nested-v1"])
     subprocess.run(cmd, check=True, cwd=repo, env=env)
-    epic = root / "state/aura" / digest(b"workflow:fixture/sample:1")
+    epic = root / "state/aura" / digest(f"workflow:fixture/sample:{number}".encode())
     state = json.loads((epic / "state.json").read_bytes())
     task = state["tasks"]["objective"]
     check = json.loads((epic / task["combined_check"] / "result.json").read_bytes())
@@ -118,9 +122,22 @@ def main():
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--node-binary", type=Path, help="Optional compatible standalone Node executable")
     mode.add_argument("--sandbox-only", action="store_true", help="Probe the actual image's Codex sandbox offline")
+    mode.add_argument("--sandbox-pair", action="store_true", help="Require a baseline namespace denial and nested-v1 success")
     args = parser.parse_args()
     docker = local_docker()
     image = image_id(docker, args.image)
+    if args.sandbox_pair:
+        try:
+            check_sandbox(docker, image)
+        except ValueError as error:
+            if "Nested namespace creation denied" not in str(error):
+                raise
+            print("Default namespace denial confirmed on", image)
+        else:
+            sys.exit("Expected a default namespace denial on this regression host")
+        check_sandbox(docker, image, OperatorOptions.nested())
+        print("nested-v1 shell and scratch write passed on", image)
+        return
     if args.sandbox_only:
         try:
             check_sandbox(docker, image)
@@ -152,6 +169,7 @@ case "$*" in
     test -w "$CODEX_HOME"
     grep -q ' /codex-home .* - tmpfs ' /proc/self/mountinfo
     exit;;
+  "sandbox -c "*' -- touch readiness') touch readiness; exit;;
   sandbox*) exit 99;;
 esac
 test "$CODEX_HOME" = /codex-home
@@ -206,6 +224,8 @@ echo ok > worker-result
             subprocess.run(["git", "branch", "-M", "main"], cwd=repo, check=True)
             cancellation_smoke(root, repo, name, docker)
             autonomous_smoke(root, repo, name)
+            if os.uname().machine == "x86_64":
+                autonomous_smoke(root, repo, name, nested=True)
         finally:
             subprocess.run([*docker, "volume", "rm", name], stdout=subprocess.DEVNULL)
             subprocess.run([*docker, "image", "rm", name, base_tag], stdout=subprocess.DEVNULL)

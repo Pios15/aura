@@ -2,7 +2,7 @@
 import argparse
 from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
-from dataclasses import asdict, dataclass
+from dataclasses import asdict
 from datetime import datetime, timedelta, timezone
 import json
 import os
@@ -20,6 +20,8 @@ import continuation
 import ledger
 import local_plan
 import profiles
+import preflight
+from operator_sandbox import NESTED, PROFILE_SHA, OperatorOptions
 import publication
 import reviews
 import scheduler
@@ -53,26 +55,6 @@ def git(repo, *args, **kwargs):
                                     *args], **kwargs)
 
 
-@dataclass(frozen=True)
-class OperatorOptions:
-    read_only: bool = False
-    home_tmpfs: str = ""
-    nested_bubblewrap: bool = False
-    isolated_codex: bool = False
-
-    def flags(self):
-        flags = []
-        if self.read_only:
-            flags.append("--read-only-operator")
-        if self.home_tmpfs:
-            flags.extend(["--operator-home-tmpfs", self.home_tmpfs])
-        if self.nested_bubblewrap:
-            flags.append("--nested-bubblewrap")
-        if self.isolated_codex:
-            flags.append("--isolated-codex")
-        return flags
-
-
 class Policy:
     """Trusted host API v1. Raise ValueError to veto an operation."""
     name = "default"
@@ -103,7 +85,26 @@ DEFAULT = Policy()
 AUTONOMY_API = 1
 
 
+def operator_settings(policy, sandbox=None):
+    if sandbox:
+        if sandbox != NESTED or policy is not DEFAULT:
+            raise ValueError("Custom policies must select their own Operator settings")
+        return OperatorOptions.nested()
+    return policy.configure_operator()
+
+
+def compatible_operator(state, policy):
+    flags = state.get("operator_flags", [])
+    if "--operator-seccomp-sha256" in flags:
+        if state.get("schema_version") != STATE_VERSION or "limits" not in state:
+            return False  # Historical approvals may omit the Operator flags.
+        if policy is DEFAULT:
+            return flags == OperatorOptions.nested().flags()
+    return flags == policy.configure_operator().flags()
+
+
 def initialize(args, root, policy=DEFAULT, *, local=None):
+    operator = operator_settings(policy, getattr(args, "operator_sandbox", None))
     single = getattr(args, "single_issue", False)
     if single:
         if policy is DEFAULT:
@@ -167,7 +168,7 @@ def initialize(args, root, policy=DEFAULT, *, local=None):
              base=base, head=base, image=image, worker=worker, reviewer=config["reviewer"],
              verification_network=config["verification"]["network"],
              simple_operator=config["simple_operator"], dispatch=config["dispatch"],
-             policy=policy.name, limits=config["limits"], operator_flags=policy.configure_operator().flags(),
+             policy=policy.name, limits=config["limits"], operator_flags=operator.flags(),
              tasks=records, created=now(), plan_approver=os.getuid())
         if single:
             state["single_issue"] = True
@@ -292,6 +293,8 @@ def approve_task(root, state, task, args, policy):
             raise ValueError("Reuse requires a completed candidate on the current base")
         task["reuse"] = dict(run=run, sha256=previous["patch_sha256"], base=state["head"])
     worker = task.get("worker", state.get("worker"))
+    if "--operator-seccomp-sha256" in state.get("operator_flags", []) and not getattr(args, "preview", False):
+        print(f"Operator sandbox {NESTED} · SHA-256 {PROFILE_SHA}")
     if worker and not getattr(args, "preview", False):
         print(f"Operator {worker['model']} ({worker['reasoning_effort']})")
     if task["runs"]:
@@ -446,6 +449,9 @@ def dispatch(root, state, jobs, retries, save_state, lease, policy=DEFAULT, *, o
                         task.get("allowed_files", grant["paths"]))
         queue.append((key, task))
         volumes.add(task["volume"])
+    if queue and "--operator-seccomp-sha256" in state.get("operator_flags", []):
+        # A failed sandbox check must not spend an attempt or mount a login.
+        preflight.check_sandbox(local_docker(), state["image"], OperatorOptions.from_flags(state["operator_flags"]))
     failed = False
     for attempt in range(retries + 1):
         work = []
@@ -641,7 +647,7 @@ def apply_tree(root, parent, patch):
 def verify_combined(root, state, head, directory):
     raw = (root / directory / "result.json").read_bytes()
     combined = read_result(raw)
-    if (combined.get("status") != "passed" or combined.get("base") != head
+    if ("operator_seccomp_sha256" in combined or combined.get("status") != "passed" or combined.get("base") != head
             or combined.get("image") != state["image"] or combined.get("policy_base") != state["base"]
             or combined.get("verification_network", "default") != state.get("verification_network", "default")
             or combined.get("input_sha256") != digest(b"") or combined.get("patch_sha256") != digest(b"")):
@@ -755,8 +761,11 @@ def validate_integration(root, state, policy, *, complete=True):
             prerequisite = tasks[dep]
             if prerequisite["state"] != "integrated" or positions[prerequisite["commit"]] > base:
                 raise ValueError("Candidate base omits a required integration")
-    return dict(schema=1, base=head, head=state["head"], integrations=history,
-                verification_network=state.get("verification_network", "default"))
+    receipt = dict(schema=1, base=head, head=state["head"], integrations=history,
+                   verification_network=state.get("verification_network", "default"))
+    if "--operator-seccomp-sha256" in state.get("operator_flags", []):
+        receipt["operator_sandbox"] = dict(name=NESTED, sha256=PROFILE_SHA)
+    return receipt
 
 
 def autonomous(root, state, args, policy, persist, lease, until, session, inspect_only=False):
@@ -792,6 +801,8 @@ def autonomous(root, state, args, policy, persist, lease, until, session, inspec
                  paths=paths, draft=args.draft, correct_once=args.correct_once, base=state["base"], head=state["head"],
                  approvals={key: t["approval"] for key, t in tasks.items() if "approval" in t})
     grant["role_limits"] = counts
+    if "--operator-seccomp-sha256" in state["operator_flags"]:
+        grant["operator_sandbox"] = dict(name=NESTED, sha256=PROFILE_SHA)
     if args.profile:
         grant["profile"] = args.profile_limits
     if args.action in ("retry", "resume", "correct"):
@@ -1148,14 +1159,14 @@ def run_once(policy, args, *, inspect_only=False, wait_session=None):
                         print(f"Local epic {args.epic} · aura watch {args.epic}", flush=True)
                     state = load_state(path, args.github, args.epic)
                     if (state.get("policy") != policy.name
-                            or state.get("operator_flags") != policy.configure_operator().flags()
+                            or not compatible_operator(state, policy)
                             or (policy is not DEFAULT and state.get("local_objective"))):
                         raise ValueError("Incompatible autonomous plan")
                     return autonomous(root, state, args, policy, lambda: save(path, state), lease, until, session, inspect_only)
             state = load_state(path, args.github, args.epic)
             if args.action not in ("status", "archive") and (
                     state.get("policy", "default") != policy.name or
-                    state.get("operator_flags", []) != policy.configure_operator().flags()):
+                    not compatible_operator(state, policy)):
                 raise ValueError("Workflow policy changed. Archive and replan.")
             def persist():
                 save(path, state)

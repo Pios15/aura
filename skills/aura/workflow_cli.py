@@ -4,6 +4,11 @@ from pathlib import Path
 import re
 
 from runtime import model_options
+from operator_sandbox import NESTED
+
+
+def sandbox_option(parser):
+    parser.add_argument("--operator-sandbox", choices=[NESTED], help="Opt into filtered nested Operator namespaces")
 
 
 def duration_options(parser):
@@ -29,6 +34,7 @@ def continuation_options(parser, action):
 
 def grant_options(auto, action):
     duration_options(auto)
+    sandbox_option(auto)
     auto.add_argument("--preview", action="store_true")
     auto.add_argument("--allow", action="append", required=action == "do")
     auto.add_argument("--session-tokens", type=int, help="Combined Operator and Reviewer threshold")
@@ -53,6 +59,8 @@ def validate_grant_options(parser, args):
     if getattr(args, "wait_minutes", None) is not None and not 1 <= args.wait_minutes <= 10080:
         parser.error("--wait-minutes must be between 1 and 10080")
     if args.action == "auto" and args.plan is None:
+        if args.operator_sandbox:
+            parser.error("Operator sandbox is pinned at planning time")
         if args.simple or args.title is not None or args.tokens is not None:
             parser.error("--simple, --title and --tokens require a new local plan")
 
@@ -64,6 +72,7 @@ def parse(argv=None):
     subs = parser.add_subparsers(dest="action", required=True)
     init = subs.add_parser("plan")
     model_options(init)
+    sandbox_option(init)
     init.add_argument("--tokens", type=int)
     init.add_argument("--repo", type=Path, default=Path.cwd())
     for name in ("target", "image"):
