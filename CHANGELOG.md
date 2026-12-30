@@ -1,4 +1,4 @@
-# AURA 0.8.1 (unreleased)
+# AURA 0.8.1
 
 - Choose a [session profile](docs/autonomy.md#execution-profiles) and preview
   a new objective or batch before launching workers.
