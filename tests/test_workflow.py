@@ -733,6 +733,93 @@ fi
         self.assertEqual(state["tasks"]["two"]["runs"], [])
         self.assertEqual(len(state["review_sessions"]), 1)
 
+    def test_limit_prompt_resumes_only_review_outside_lease(self):
+        import os
+        from unittest.mock import patch
+        import workflow
+        self.efficiency_plan()
+        self.flow("approve", "docs", "--volume", "test", "--allow", "result")
+        original = (self.bin / "fixture-review").read_text()
+        self.tool("fixture-review", "#!/bin/sh\necho 'ERROR: usage limit reached'\nexit 1\n")
+
+        def wait(seconds):
+            self.assertEqual(seconds, 180)
+            state = self.status()
+            self.assertEqual(state["grants"][-1]["outcome"], "blocked")
+            self.assertEqual(len(state["grants"]), 1)
+            self.tool("fixture-review", original)
+
+        argv = ["--github", "owner/project", "--epic", "8", "auto", "--target", "main",
+                "--profile", "quick", "--session-tokens", "90"]
+        with patch.dict(os.environ, self.env, clear=True), patch("workflow.sleep", side_effect=wait) as asleep, \
+                patch("sys.stdin.isatty", return_value=True), patch("sys.stdout.isatty", return_value=True), \
+                patch("sys.stderr.isatty", return_value=True), patch("builtins.input", side_effect=["3", "yes"]):
+            self.assertEqual(workflow.main(argv=argv), 0)
+            asleep.assert_called_once()
+        state = self.status()
+        self.assertEqual(state["tasks"]["docs"]["state"], "integrated")
+        self.assertEqual(len(state["attempts"]), 1)
+        self.assertEqual(len(state["review_sessions"]), 2)
+        plan = state["grants"][-1]["continuation"]
+        self.assertEqual(plan["provider_hint"], "quota")
+        self.assertEqual(plan["session_tokens"], 90)
+        self.assertEqual(plan["operator_attempts"], 0)
+
+    def test_unknown_operator_prompt_requires_specific_consent_and_waits_at_most_once(self):
+        import os
+        from unittest.mock import patch
+        import workflow
+        self.efficiency_plan()
+        self.flow("approve", "docs", "--volume", "test", "--allow", "result")
+        self.tool("codex", "#!/bin/sh\ncat >/dev/null\necho 'ERROR: quota exceeded'\nexit 1\n")
+        argv = ["--github", "owner/project", "--epic", "8", "auto", "--target", "main",
+                "--profile", "quick"]
+        with patch.dict(os.environ, self.env, clear=True), patch("workflow.sleep") as asleep, \
+                patch("sys.stdin.isatty", return_value=True), patch("sys.stdout.isatty", return_value=True), \
+                patch("sys.stderr.isatty", return_value=True), patch("builtins.input", side_effect=["2", "yes"]):
+            with self.assertRaisesRegex(SystemExit, "Publication withheld"):
+                workflow.main(argv=argv)
+            asleep.assert_not_called()
+            self.assertEqual(len(self.status()["attempts"]), 1)
+            retry = ["retry", "docs", "--target", "main", "--profile", "quick", "--wait-minutes", "2"]
+            plan = json.loads(self.flow(*retry))
+            with self.assertRaisesRegex(SystemExit, "Retry did not yield"):
+                workflow.main(argv=[*argv[:4], *retry, "--accept-unknown", "--confirm", plan["receipt"]])
+            asleep.assert_called_once_with(120)
+        state = self.status()
+        self.assertEqual(len(state["attempts"]), 2)
+        self.assertEqual(state["combined_usage"]["unknown_usage"], 2)
+
+    def test_rate_limit_confirmation_rechecks_evidence_and_unknown_usage(self):
+        import os
+        from unittest.mock import patch
+        import workflow
+        root = self.efficiency_plan()
+        self.flow("approve", "docs", "--volume", "test", "--allow", "result")
+        self.tool("codex", "#!/bin/sh\ncat >/dev/null\necho 'ERROR: 429 too many requests'\nexit 1\n")
+        self.flow("auto", "--target", "main", "--profile", "quick", "--session-tokens", 90, ok=False)
+        args = ["retry", "docs", "--target", "main", "--profile", "standard", "--wait-minutes"]
+        for minutes in ("0", "10081"):
+            self.flow(*args, minutes, ok=False)
+        plan = json.loads(self.flow(*args, "4"))
+        self.assertTrue(plan["acknowledge_unknown"])
+        self.assertEqual(plan["session_tokens"], 90)
+        argv = ["--github", "owner/project", "--epic", "8", *args, "4", "--confirm", plan["receipt"]]
+        with patch.dict(os.environ, self.env, clear=True), patch("workflow.sleep") as asleep:
+            with self.assertRaisesRegex(SystemExit, "accept-unknown"):
+                workflow.main(argv=argv)
+            argv.append("--accept-unknown")
+            with self.assertRaisesRegex(SystemExit, "changed"):
+                workflow.main(argv=[s if s != "4" else "5" for s in argv])
+            asleep.assert_not_called()
+            asleep.side_effect = KeyboardInterrupt
+            with self.assertRaisesRegex(SystemExit, "cancelled"):
+                workflow.main(argv=argv)
+            asleep.side_effect = lambda _: (root / plan["run"] / "worker.log").write_text("changed")
+            with self.assertRaisesRegex(SystemExit, "changed"):
+                workflow.main(argv=argv)
+        self.assertEqual(len(self.status()["attempts"]), 1)
+
     def test_pending_usage_is_distinct_from_unavailable_or_reported_zero(self):
         import monitor
         from unittest.mock import patch

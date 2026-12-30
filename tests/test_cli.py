@@ -282,6 +282,7 @@ touch result
 echo '{"type":"turn.completed","usage":{"input_tokens":10,"output_tokens":2}}'
 """)
         retry = ["retry", "77", "objective", "--hours", ".5", "--session-tokens", "500"]
+        self.assertIn("provider limit", self.aura(*retry, "--wait-minutes", "3").stderr)
         preview = self.aura(*retry)
         self.assertEqual(preview.returncode, 0, preview.stderr)
         plan = json.loads(preview.stdout)
@@ -364,6 +365,152 @@ echo '{"number":42,"id":14,"title":"Fix","body":"Add result","state":"open","upd
         result = self.aura(*cmd)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.aura("evidence", "42").returncode, 0)
+
+    def test_profile_previews_local_work_and_refuses_impossible_corrections(self):
+        subprocess.run(["git", "branch", "-M", "main"], cwd=self.repo, check=True, env=self.env)
+        self.assertEqual(self.aura("install").returncode, 0)
+        config = self.repo / ".aura/config.json"
+        args = ("do", "private objective", "--epic", "77", "--allow", "result",
+                "--simple", "--profile", "standard", "--correct-once")
+        self.tool("codex", '#!/bin/sh\ntouch "$HOME/unexpected"\nexit 1\n')
+        for field in ("attempts_per_task", "attempts_per_epic", "attempts_per_day"):
+            config.write_text(json.dumps({"limits": {field: 1}}))
+            denied = self.aura(*args)
+            self.assertNotEqual(denied.returncode, 0)
+            self.assertIn("attempt", denied.stderr)
+        config.write_text(json.dumps({"limits": {"attempts_per_task": 2}}))
+        result = self.aura(*args, "--draft", "--preview")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn("private objective", result.stdout)
+        plan = json.loads(result.stdout)
+        self.assertEqual(plan["hours"], .75)
+        self.assertTrue(plan["draft"])
+        self.assertIsNone(plan["session_tokens"])
+        self.assertEqual(plan["role_limits"], dict(tasks=1, operator_attempts=2, review_sessions=2, corrections=1))
+        self.assertFalse((self.root / "unexpected").exists())
+        self.assertFalse(json.loads(self.aura("list", "--json").stdout)["epics"])
+
+    def test_project_profile_batch_bounds_and_legacy_options(self):
+        subprocess.run(["git", "branch", "-M", "main"], cwd=self.repo, check=True, env=self.env)
+        self.assertEqual(self.aura("install").returncode, 0)
+        config = self.repo / ".aura/config.json"
+        config.write_text(json.dumps({"profiles": {"team": dict(minutes=30, max_tasks=2, session_tokens=777)}}))
+        task = dict(id="first", title="first", scope="private", acceptance="demo", verification="demo",
+                    allowed_files=["result"])
+        (self.repo / "batch.json").write_text(json.dumps([task, dict(task, id="second", allowed_files=["other"])]))
+        args = ("auto", "--plan", "batch.json", "--allow", "result", "--allow", "other", "--preview")
+        for flags in (("--profile", "quick"), ("--profile", "team", "--hours", "1"),
+                      ("--profile", "team", "--session-tokens", "778"), ("--profile", "typo")):
+            self.assertNotEqual(self.aura(*args, *flags).returncode, 0)
+        preview = self.aura(*args, "--profile", "team")
+        self.assertEqual(preview.returncode, 0, preview.stderr)
+        plan = json.loads(preview.stdout)
+        self.assertEqual(plan["hours"], .5)
+        self.assertEqual(plan["role_limits"]["tasks"], 2)
+        self.assertEqual(plan["role_limits"]["corrections"], 0)
+        self.assertEqual(plan["session_tokens"], 777)
+        self.assertFalse(plan["draft"])
+        self.assertEqual(json.loads(self.aura(*args, "--hours", "1").stdout)["hours"], 1)
+        self.assertFalse(json.loads(self.aura("list", "--json").stdout)["epics"])
+
+    def test_review_and_attempt_limits_are_independent(self):
+        subprocess.run(["git", "branch", "-M", "main"], cwd=self.repo, check=True, env=self.env)
+        self.assertEqual(self.aura("install").returncode, 0)
+        config = self.repo / ".aura/config.json"
+        self.tool("codex", """#!/bin/sh
+cat >/dev/null
+touch result
+echo '{"type":"turn.completed","usage":{"input_tokens":10,"output_tokens":2}}'
+""")
+        for epic, verdict, cap in (("71", "blocked", 1), ("72", "blocked", 2),
+                                   ("73", "changes_requested", 1)):
+            with self.subTest(verdict=verdict, cap=cap):
+                config.write_text(json.dumps({"limits": {"attempts_per_task": cap}}))
+                self.env["VERDICT_objective"] = verdict
+                flags = ["--correct-once"] if cap == 2 else []
+                result = self.aura("do", "fixture", "--epic", epic, "--profile", "quick",
+                                   "--allow", "result", "--session-tokens", "1000", *flags)
+                self.assertNotEqual(result.returncode, 0)
+                status = self.aura("status", epic, "--json")
+                data = json.loads(status.stdout)
+                self.assertEqual(data["session"]["usage"]["tokens"], 35)
+                task = data["tasks"]["objective"]
+                self.assertEqual(task["verdict"], verdict)
+                self.assertEqual(task["attempts"], 1)
+                self.assertNotIn("continuation", task)
+                self.assertEqual(task["next_action"], "human_decision" if verdict == "blocked"
+                                 else "task_attempt_limit_reached")
+                message = self.aura("status", epic).stdout
+                self.assertEqual("Operator limit reached" in message, cap == 1)
+                self.assertNotIn("aura correct", message)
+                refused = self.aura("correct", epic, "objective", "--profile", "quick")
+                self.assertNotEqual(refused.returncode, 0)
+                self.assertIn("human decision" if verdict == "blocked" else "attempts_per_task=1",
+                              refused.stderr)
+                self.assertEqual(self.aura("status", epic, "--json").stdout, status.stdout)
+
+    def test_correct_one_task_uses_prior_patch_and_preserves_receipts(self):
+        subprocess.run(["git", "branch", "-M", "main"], cwd=self.repo, check=True, env=self.env)
+        self.assertEqual(self.aura("install").returncode, 0)
+        (self.repo / ".aura/config.json").write_text(json.dumps({"limits": {"attempts_per_task": 2}}))
+        self.tool("codex", """#!/bin/sh
+set -eu
+cat > "$HOME/prompt"
+if test -f ../previous.patch; then
+    git apply ../previous.patch
+    echo revised >> result
+else
+    echo original > result
+fi
+echo '{"type":"turn.completed","usage":{"input_tokens":10,"output_tokens":2}}'
+""")
+        self.env["VERDICT_objective"] = "changes_requested"
+        result = self.aura("do", "private", "--epic", "77", "--profile", "quick", "--allow", "result",
+                           "--session-tokens", "500")
+        self.assertNotEqual(result.returncode, 0)
+        root = self.root / "state/aura" / digest(b"workflow:owner/project:77")
+        path = root / "state.json"
+        saved = path.read_bytes()
+        task = json.loads(saved)["tasks"]["objective"]
+        original = root / task["runs"][0]
+        evidence = {p: p.read_bytes() for p in original.iterdir()}
+        args = ("correct", "77", "objective", "--profile", "standard")
+        preview = self.aura(*args)
+        self.assertEqual(preview.returncode, 0, preview.stderr)
+        plan = json.loads(preview.stdout)
+        self.assertEqual(plan["session_tokens"], 500)
+        self.assertEqual(plan["reference_sha256"], task["review"]["candidate"]["patch_sha256"])
+        self.assertEqual(plan["operator_attempts"], 1)
+        self.assertEqual(plan["review_sessions"], 1)
+        self.assertFalse(plan["draft"])
+        self.assertEqual(path.read_bytes(), saved)
+        confirm = (*args, "--confirm", plan["receipt"])
+        self.assertNotEqual(self.aura(*confirm, "--draft").returncode, 0)
+        log = original / "verify.log"
+        log.write_bytes(b"edited")
+        self.assertNotEqual(self.aura(*confirm).returncode, 0)
+        log.write_bytes(evidence[log])
+        self.assertEqual(path.read_bytes(), saved)
+        del self.env["VERDICT_objective"]
+        result = self.aura(*confirm)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotEqual(self.aura(*confirm).returncode, 0)
+        state = json.loads(path.read_bytes())
+        updated = state["tasks"]["objective"]
+        self.assertEqual(updated["state"], "integrated")
+        self.assertEqual(updated["allowed_files"], task["allowed_files"])
+        self.assertEqual(updated["reviews"][0], task["review"])
+        self.assertEqual(updated["reviews"][1]["verdict"], "approved")
+        self.assertEqual(updated["reuse"]["run"], task["runs"][0])
+        self.assertEqual(len(state["attempts"]), 2)
+        self.assertEqual(len(state["review_sessions"]), 2)
+        self.assertIn("Fixture review", (self.root / "prompt").read_text())
+        self.assertIn("+original\n+revised", (root / updated["runs"][1] / "changes.patch").read_text())
+        self.assertEqual(self.aura("evidence", "77").returncode, 0)
+        self.assertFalse(state.get("publication"))
+        self.assertEqual(json.loads(self.aura("status", "77", "--json").stdout)["combined_usage"]["tokens"], 70)
+        for file, data in evidence.items():
+            self.assertEqual(file.read_bytes(), data)
 
     def test_invalid_do_does_not_leave_a_partial_plan(self):
         self.assertEqual(self.aura("install").returncode, 0)

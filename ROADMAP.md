@@ -136,6 +136,58 @@ experiments after the six outcomes above are validated.
 
 ## 0.9.0 — usability and evaluation
 
+### Authorize an outcome in everyday terms
+
+The first greenfield consumer used the standard CLI and offline verification.
+The first Operator reported 602,825 tokens in one turn, including 571,587
+cached input. Verification passed in 16 seconds, but the 500,000-token
+threshold stopped review. Account usage rose six percentage points between
+samples while the Coordinator was active. The first sample was already
+13,678 tokens into execution. These data cannot establish a conversion rate.
+
+A one-attempt policy prevented native patch reuse for a correction. The
+consumer supplied the patch to a separate scoped plan. The correction and
+review reported 869,074 tokens and reached a verified draft. The reported
+feature total across plans was 1,818,032. A single grant or plan therefore
+understates the work required for delivery.
+
+1. **Make token entry optional throughout recovery.** Let owners set a
+   reusable project policy in minutes, tasks, allowed corrections, review
+   rounds and draft rights. Preview the maximum number of role executions
+   before launch. Apply the same policy to retry and resume. Preserve explicit
+   token limits and stricter adapter rules. A role execution may involve
+   many provider requests. Show uncertainty when capacity is unknown.
+2. **Keep corrections on the original task.** Detect incompatible limits
+   before launch. One implementation plus one authorized correction needs
+   two Operator attempts and room for two independent reviews. Respect a
+   hard one-attempt ceiling. Provide an explicit amendment where policy
+   allows it, preserving the original approval, evidence, scope and spend.
+   Never start a new plan automatically to reset a limit.
+3. **Share evidence between sequential workers.** Provide a small read-only
+   index of relevant paths, symbols, pinned tool versions, environment
+   capabilities, patch digests and failing test locations. Prefer references
+   over copying logs into prompts. Bind entries to the relevant source tree,
+   candidate, image and policy. Discard stale entries. Treat agent notes as
+   untrusted leads. Keep credentials, private transcripts and writable
+   workspaces separate. Reviewers inspect the diff independently and retain
+   access to original evidence. Reverify each changed candidate and the
+   exact integrated commit.
+4. **Separate workload, estimates and account observations.** Report input,
+   cached input, output and reasoning subsets without double counting. Keep
+   provider-specific estimates optional and label their assumptions. When
+   available, retain only allowance readings, window identifiers and times.
+   Mark missing readings, resets and concurrent activity. Keep observed
+   account movement separate from attributable usage.
+
+Replay the greenfield case with a synthetic fixture. Compare runs with and
+without the evidence index. Measure human interventions, repeated discovery,
+time to a reviewed draft, role usage and missed defects. Include misleading
+notes, stale paths and a previously passing test that now fails. Require
+independent detection before adopting the optimization. Count repeated
+checks that uncover defects separately from redundant exploration.
+
+### Broader evaluation
+
 The [offline comparison](benchmarks/README.md) measures coordination work
 and checks final tree equality. Use it to catch extra calls and lost gates.
 

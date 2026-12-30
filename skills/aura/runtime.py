@@ -154,6 +154,7 @@ def project_config(repo):
         "reviewer": {"model": "gpt-6.3-astra", "reasoning_effort": "high"},
         "dispatch": DISPATCH_DEFAULTS.copy(),
         "verification": {"network": "default"},
+        "profiles": {},
         "limits": LIMIT_DEFAULTS.copy(),
     }
     try:
@@ -167,6 +168,12 @@ def project_config(repo):
     for section, values in custom.items():
         if section not in config or not isinstance(values, dict):
             raise ValueError(f"Invalid section {section} in {path}")
+        if section == "profiles":
+            import profiles
+            for name, profile in values.items():
+                profiles.validate(name, profile)
+            config[section] = values
+            continue
         unknown = values.keys() - config[section].keys()
         if unknown:
             raise ValueError(f"Unknown {section} settings in {path}: {sorted(unknown)}")

@@ -24,7 +24,8 @@ HELP = """AURA · run from the project root
   aura update --local SHA    Lock a reviewed local AURA commit without fetching
   aura rollback              Restore the previous lock
 
-  aura do 'OBJECTIVE' --hours 4 --allow FILE [--simple] [--draft]
+  aura do 'OBJECTIVE' --profile standard --allow FILE [--simple] [--draft]
+                             Choose --profile quick|standard|extended or --hours H
   aura auto --plan FILE --hours 4 --allow FILE [--jobs 2 --shared-review]
                              Start a reviewed local plan without issues
   aura auto 42 --hours 4 [--allow FILE] [--jobs 2 --shared-review]
@@ -43,8 +44,10 @@ HELP = """AURA · run from the project root
   aura watch 42 [--json]     Follow an active autonomous session
   aura cancel 42             Request cancellation of the current grant
   aura recover 42            Reconcile interrupted tasks without launching workers
-  aura retry 42 TASK --hours H --session-tokens N   Preview one new Operator attempt
-  aura resume 42 TASK --hours H --session-tokens N [--draft]  Preview review and integration
+  aura retry 42 TASK --profile standard   Preview one new Operator attempt
+  aura resume 42 TASK --profile standard [--draft]  Preview review and integration
+                             Add --wait-minutes N for a provider limit on retry or resume
+  aura correct 42 TASK --profile standard [--draft]  Preview one correction and review
                              Repeat with --confirm DIGEST to execute the preview
                              Add --accept-unknown for an approved unmetered retry
   aura reverify 42 TASK      Recheck failed or interrupted verification once

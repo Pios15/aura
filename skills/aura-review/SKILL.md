@@ -24,6 +24,15 @@ from the Operator's implementation context.
    Then summarize checks performed and gaps. End with a verdict of
    `ready for human review`, `changes requested`, or `blocked`.
 
+Request changes for concrete defects fixable within the approved scope.
+For security findings, require evidence that the correction restores an
+existing protection without changing policy, permissions or trust boundaries.
+Identify the violated requirement, failure scenario and regression check.
+Block unclear evidence, scope expansion, architecture decisions, licensing
+or provenance concerns, new dependencies, permission changes and unresolved
+security decisions. Give the specific question or missing evidence. If in
+doubt or both verdicts apply, block the assignment.
+
 Review is read-only for the source checkout. Return findings to the Coordinator
 or the user. Publication requires its own approval.
 

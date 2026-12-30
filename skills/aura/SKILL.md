@@ -74,3 +74,18 @@ review has no authority to integrate a candidate. Only use do or auto when
 the user has authorized the objective, exact paths, duration and applicable
 actions. Correction and draft publication each need their own permission.
 Respect adapter restrictions. Leave merges to the repository owner.
+
+For locked versions supporting profiles, offer `--profile standard` for one
+45-minute task and show `--preview` before launch. When the Reviewer requests
+changes, preview `aura correct EPIC TASK --profile standard` within the
+original attempt limits. Never start a new plan to bypass a limit.
+
+On a provider quota or rate limit, warn the owner and ask whether to continue
+once after a delay they choose. Show the failed role, previous consumption,
+unknown usage, scope and new permissions. For a verified candidate use
+`resume`. For an eligible failed Operator use `retry` and explain that it
+stops after verification. Include the same `--wait-minutes N` on preview
+and confirmation. Confirm only the inspected receipt with the owner's
+permission. Missing Operator usage needs separate explicit acknowledgement.
+Keep the foreground command running. If the host cannot sustain the wait,
+say so. Never treat a project budget stop as a provider reset.

@@ -59,6 +59,10 @@ def snapshot(root, state, now=None, *, volume_prefix=None):
         session = dict(id=grant["id"], status="running" if active else status,
                        started=grant["started"], draft=grant["draft"], jobs=grant.get("jobs", 1),
                        shared_review=grant.get("shared_review", False))
+        if "profile" in grant:
+            session["profile"] = grant["profile"]
+        if "role_limits" in grant:
+            session["role_limits"] = grant["role_limits"]
         if "session_tokens" in grant:
             session.update(usage=session_usage(state, grant), token_threshold=grant["session_tokens"],
                            token_stop=grant.get("token_stop"))
@@ -70,6 +74,7 @@ def snapshot(root, state, now=None, *, volume_prefix=None):
                 left = datetime.fromisoformat(grant["expires"]) - now
                 session["remaining_seconds"] = max(0, int(left.total_seconds()))
     tasks = {}
+    attempt_limit = state.get("limits", {}).get("attempts_per_task", 0)
     for key, task in state["tasks"].items():
         waiting = [dep for dep in task["depends"] if state["tasks"][dep]["state"] != "integrated"]
         stage = task.get("stage", task["state"])
@@ -98,6 +103,10 @@ def snapshot(root, state, now=None, *, volume_prefix=None):
             if (task["state"] == "review" and not task.get("review") and not active
                     and task.get("allowed_files") and not task.get("stage")):
                 item["continuation"] = "resume"
+            if (task["state"] == "review" and item["verdict"] == "changes_requested"
+                    and task.get("allowed_files") and task.get("run_base") == state["head"]
+                    and not active and not task.get("stage")):
+                item["continuation"] = "correct"
             if task.get("recheck"):
                 item["reverification"] = "passed" if task["state"] in ("review", "integrated", "rejected") else task["state"]
             if task["state"] == "running" and not task.get("stage"):
@@ -120,6 +129,12 @@ def snapshot(root, state, now=None, *, volume_prefix=None):
                 item["reviewer_hint"] = hint
                 if hint == "authentication":
                     item["next_action"] = "renew_reviewer_login_then_resume"
+        if attempt_limit and item["attempts"] >= attempt_limit and task["state"] in ("review", "failed"):
+            item["attempt_limit"] = attempt_limit
+            if item.get("continuation") in ("correct", "retry"):
+                del item["continuation"]
+                if item["verdict"] == "changes_requested":
+                    item["next_action"] = "task_attempt_limit_reached"
         item["stage"] = stage
         tasks[key] = item
     pub = state.get("publication", {})
@@ -150,6 +165,8 @@ def render(data):
         left = session.get("remaining_seconds")
         remaining = f" · {left}s remaining" if left is not None else ""
         lines.append(f"Autonomy {session['status']}{remaining} · up to {session['jobs']} concurrent")
+        if "profile" in session:
+            lines.append(f"Profile {session['profile']['name']} · {session['profile']['minutes']} minutes")
         if "usage" in session:
             usage = session["usage"]
             ceiling = session["token_threshold"]
@@ -160,6 +177,8 @@ def render(data):
                 lines.append("Session stopped new provider calls · " + session["token_stop"].replace("_", " "))
     for key, task in data["tasks"].items():
         parts = [key, task["stage"], f"{task['attempts']} attempts"]
+        if task.get("attempt_limit"):
+            parts.append(f"Operator limit reached ({task['attempt_limit']} per task)")
         if task["attempts"]:
             usage = task["operator_usage"]
             if task["telemetry"] != "reported":
@@ -194,7 +213,7 @@ def render(data):
             parts.append(task["next_action"].replace("_", " "))
         lines.append("  ".join(parts))
         if task.get("continuation"):
-            lines.append(f"  Preview with aura {task['continuation']} {data['epic']} {key} --hours HOURS --session-tokens N")
+            lines.append(f"  Preview with aura {task['continuation']} {data['epic']} {key} --profile standard")
         if task["next_action"] == "inspect_then_reverify":
             lines.append(f"  After inspection run aura reverify {data['epic']} {key}")
     usage = data["usage"]
