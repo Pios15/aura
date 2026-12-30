@@ -71,7 +71,7 @@ def check_sandbox(docker, image):
            "--tmpfs", "/codex-home:rw,exec,nosuid,nodev,size=64m,uid=1000,gid=1000,mode=0700",
            "--env", "HOME=/tmp/home", "--env", "CODEX_HOME=/codex-home", "--env", "TMPDIR=/tmp",
            "--entrypoint", "timeout", image, "-k", "2", "20", "sh", "-eu", "-c",
-           "mkdir -m 700 /tmp/home; codex sandbox linux -- true"]
+           "mkdir -m 700 /tmp/home; codex sandbox -- true"]
     with open(os.devnull, "wb") as discard, tempfile.TemporaryFile() as diagnostics:
         try:
             if bounded(cmd, subprocess.DEVNULL, discard, diagnostics, 30, 262144):

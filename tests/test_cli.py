@@ -134,7 +134,7 @@ esac
         echo private-identifier >&2
         case "$*" in
             *source=test-2,*) exit 11;;
-            *"codex sandbox linux"*)
+            *"codex sandbox "*)
                 echo "$SANDBOX_DIAGNOSTIC" >&2
                 exit "${SANDBOX_EXIT:-0}";;
         esac
@@ -178,9 +178,10 @@ esac
                 for private in (diagnostic, "private-identifier", "aura login"):
                     self.assertNotIn(private, result.stdout + result.stderr)
         runs = (self.root / "slots").read_text().split("run --rm")
-        probes = [cmd for cmd in runs if "codex sandbox linux" in cmd]
+        probes = [cmd for cmd in runs if "codex sandbox " in cmd]
         self.assertEqual(len(probes), len(cases))
         for probe in probes:
+            self.assertTrue(probe.rstrip().endswith("codex sandbox -- true"))
             self.assertIn("--network=none", probe)
             self.assertIn("--read-only", probe)
             self.assertIn("--cap-drop=ALL", probe)

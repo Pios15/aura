@@ -115,10 +115,19 @@ exec "$REAL_DOCKER" "$@"
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--image", required=True, help="Local Git, timeout, JDK, Node and Python image")
-    parser.add_argument("--node-binary", type=Path, help="Optional compatible standalone Node executable")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--node-binary", type=Path, help="Optional compatible standalone Node executable")
+    mode.add_argument("--sandbox-only", action="store_true", help="Probe the actual image's Codex sandbox offline")
     args = parser.parse_args()
     docker = local_docker()
     image = image_id(docker, args.image)
+    if args.sandbox_only:
+        try:
+            check_sandbox(docker, image)
+        except (ValueError, OSError, subprocess.SubprocessError) as error:
+            sys.exit(f"Operator shell sandbox failed. {error}")
+        print("Operator shell sandbox passed on", image)
+        return
     name = "aura-smoke-" + uuid.uuid4().hex
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
@@ -138,11 +147,12 @@ set -eu
 case "$*" in
   "exec --help") echo '--json --ignore-user-config --ignore-rules'; exit 0;;
   "login status") test ! -w /codex-home; exit;;
-  "sandbox linux -- true")
+  "sandbox -- true")
     test "$CODEX_HOME" = /codex-home
     test -w "$CODEX_HOME"
     grep -q ' /codex-home .* - tmpfs ' /proc/self/mountinfo
     exit;;
+  sandbox*) exit 99;;
 esac
 test "$CODEX_HOME" = /codex-home
 grep -q ' /codex-home ' /proc/self/mountinfo

@@ -103,7 +103,7 @@ login commands stay private.
 
 Each slot probe uses the pinned local image with networking disabled and
 the existing login volume mounted read-only. Once a slot passes, a separate
-offline container runs `codex sandbox linux -- true` once for that image.
+offline container runs `codex sandbox -- true` once for that image.
 It has an empty temporary Codex home, no login volume and no project mount.
 Neither check runs an assignment or requests model inference.
 
@@ -700,6 +700,12 @@ recorded archive before the original epic ID can be reused.
 ## Verification
 
 Run `python3 -B -m unittest discover -s tests -v` for offline regression tests.
+To test the actual Codex CLI in a local image before a release, run
+`python3 -B tests/smoke_workers.py --image LOCAL_IMAGE --sandbox-only`.
+This runs the offline shell probe directly, without the simulated Operator,
+login volumes, project files or inference. A namespace denial is a failed
+readiness check even when the CLI accepts the command.
+
 To exercise Python, Java and JavaScript fixtures through real worker and
 verifier containers, run `python3 -B tests/smoke_workers.py --image LOCAL_IMAGE`.
 The image must provide the three toolchains. Use `--node-binary PATH` to include
