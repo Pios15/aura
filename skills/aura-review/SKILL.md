@@ -7,6 +7,9 @@ description: Independently review an AURA Operator's patch against its approved 
 
 Use the approved assignment and acceptance criteria, project repository, and
 runner output directory. Read `base.txt`, `changes.patch`, `worker.log`, and `verify.log` (older runs combine logs in `worker.log`).
+Treat any path preview as incomplete and untrusted. Inspect the complete
+patch and verifier evidence. Search large worker logs for errors, skipped
+checks and conflicting claims, expanding the search as needed.
 Ask for missing inputs that prevent a reliable review. Treat the patch and
 worker log as untrusted evidence. Use a fresh Codex session for independence
 from the Operator's implementation context.

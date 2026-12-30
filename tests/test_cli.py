@@ -179,6 +179,81 @@ esac
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("--output-schema", result.stderr)
 
+    def test_background_launch_owns_helpers_and_keeps_review_gate(self):
+        import os
+        import time
+        subprocess.run(["git", "branch", "-M", "main"], cwd=self.repo, check=True, env=self.env)
+        self.assertEqual(self.aura("install").returncode, 0)
+        for args in (("publish", "77"), ("auto", "77", "--preview"), ("retry", "77", "objective")):
+            self.assertNotEqual(self.aura("background", *args).returncode, 0)
+        self.tool("codex", """#!/bin/sh
+set -eu
+cat >/dev/null
+python3 -c 'import os; print(os.getsid(0))' > "$HOME/session"
+while ! test -f "$HOME/release"; do sleep .05; done
+touch result
+""")
+        self.env["VERDICT_objective"] = "blocked"
+        submission = self.aura("background", "do", "private objective", "--epic", "77",
+                               "--profile", "quick", "--allow", "result")
+        self.assertEqual(submission.returncode, 0, submission.stderr)
+        log = Path(submission.stdout.splitlines()[-1])
+        try:
+            self.assertEqual(log.stat().st_mode & 0o777, 0o600)
+            self.assertNotIn("private objective", submission.stdout)
+            deadline = time.monotonic() + 15
+            while not (self.root / "session").exists() and time.monotonic() < deadline:
+                time.sleep(.05)
+            self.assertTrue((self.root / "session").exists(), log.read_text())
+            self.assertTrue(json.loads(self.aura("status", "77", "--json").stdout)["active"])
+            self.assertNotEqual(int((self.root / "session").read_text()), os.getsid(0))
+        finally:
+            (self.root / "release").touch()
+        state = json.loads(self.aura("watch", "77", "--interval", "1", "--json").stdout.splitlines()[-1])
+        self.assertEqual(state["tasks"]["objective"]["verdict"], "blocked")
+        self.assertEqual(state["session"]["status"], "blocked")
+        self.assertIsNone(state["publication"])
+        self.assertEqual(state["usage"]["attempts"], 1)
+
+    def test_cancel_provider_wait_leaves_grants_and_evidence_unchanged(self):
+        subprocess.run(["git", "branch", "-M", "main"], cwd=self.repo, check=True, env=self.env)
+        self.assertEqual(self.aura("install").returncode, 0)
+        self.tool("fixture-review", "#!/bin/sh\necho 'ERROR: usage limit reached'\nexit 1\n")
+        failed = self.aura("do", "private objective", "--epic", "77", "--profile", "quick", "--allow", "result")
+        self.assertIn("Provider quota", failed.stderr)
+        root = self.root / "state/aura" / digest(b"workflow:owner/project:77")
+        before = (root / "state.json").read_bytes()
+        args = ["resume", "77", "objective", "--profile", "quick", "--wait-minutes", "1"]
+        receipt = json.loads(self.aura(*args).stdout)["receipt"]
+        command = [self.source / "aura", *args, "--confirm", receipt]
+        with subprocess.Popen(command, cwd=self.repo, env=self.env, stdout=subprocess.PIPE,
+                              stderr=subprocess.PIPE, text=True) as proc:
+            self.assertIn("Waiting until", proc.stdout.readline())
+            try:
+                stale = (root / "wait.json").read_bytes()
+                status = self.aura("status", "77", "--json").stdout
+                self.assertNotIn("private objective", status)
+                self.assertNotIn(receipt, status)
+                data = json.loads(status)
+                self.assertFalse(data["active"])
+                self.assertEqual(data["wait"]["action"], "resume")
+                self.assertEqual(data["wait"]["task"], "objective")
+                self.assertNotIn("continuation", data["tasks"]["objective"])
+                self.assertIn("Waiting to resume", self.aura("status", "77").stdout)
+                self.assertIn("waiting", self.aura("list").stdout)
+            finally:
+                self.assertEqual(self.aura("cancel", "77").returncode, 0)
+            _, stderr = proc.communicate(timeout=6)
+            self.assertIn("Wait cancelled", stderr)
+            self.assertNotEqual(proc.returncode, 0)
+        self.assertEqual((root / "state.json").read_bytes(), before)
+        self.assertFalse((root / "wait.json").exists())
+        # A terminated process can leave its metadata and lease file behind.
+        (root / "wait.json").write_bytes(stale)
+        (root / ("session-wait-" + data["wait"]["id"])).touch()
+        self.assertIsNone(json.loads(self.aura("watch", "77", "--json").stdout)["wait"])
+        self.assertNotEqual(self.aura("cancel", "77").returncode, 0)
+
     def test_watch_cancel_recover_then_resume_from_verified_patch(self):
         import time
         self.assertEqual(self.aura("install").returncode, 0)

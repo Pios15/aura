@@ -1,3 +1,15 @@
+# AURA 0.8.2 (unreleased)
+
+- [Submit a background job](docs/autonomy.md#keep-working-after-closing-a-terminal)
+  with a private log and the usual approval checks. No automatic restarts.
+- Observe and cancel a confirmed provider wait from another terminal.
+- Describe the execution environment to Operators and give Reviewers a
+  [bounded evidence index](docs/autonomy.md#review-and-recovery). Actual
+  token savings and review quality need matched live trials.
+
+Update both the launcher and locked helpers for background execution and
+wait monitoring. Existing workflow state and approval hashes are supported.
+
 # AURA 0.8.1
 
 - Choose a [session profile](docs/autonomy.md#execution-profiles) and preview

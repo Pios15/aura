@@ -52,6 +52,7 @@ def attempt_reports(root, runs):
 def snapshot(root, state, now=None, *, volume_prefix=None):
     now = now or datetime.now(timezone.utc)
     grant = (state.get("grants") or [{}])[-1]
+    wait = autonomy.waiting(root, state)
     active = autonomy.active(root, grant)
     session = None
     if grant:
@@ -135,13 +136,16 @@ def snapshot(root, state, now=None, *, volume_prefix=None):
                 del item["continuation"]
                 if item["verdict"] == "changes_requested":
                     item["next_action"] = "task_attempt_limit_reached"
+        if wait and wait["task"] == key:
+            item.pop("continuation", None)
+            item["next_action"] = "wait"
         item["stage"] = stage
         tasks[key] = item
     pub = state.get("publication", {})
     operators = usage_summary(state.get("attempts", []))
     reviewers = reviewer_usage(state)
     return dict(schema=1, reservation_pending=(root / "reservation.json").exists(), github=state["github"], epic=state["epic"], head=state["head"],
-                target=state["target"], session=session, active=active, tasks=tasks,
+                target=state["target"], session=session, active=active, wait=wait, tasks=tasks,
                 verification_network=state.get("verification_network", "default"),
                 publication=pub.get("url"), publication_pending=bool(pub and not pub.get("url")),
                 usage=operators, reviewer_usage=reviewers, combined_usage=combined_usage(state, operators, reviewers),
@@ -160,6 +164,9 @@ def render(data):
         lines.append("Verification network disabled")
     if data["reservation_pending"]:
         lines.append("Reservation pending. If interrupted, run aura recover before dispatch.")
+    if data.get("wait"):
+        wait = data["wait"]
+        lines.append(f"Waiting to {wait['action']} {wait['task']} at {wait['wake']} · aura cancel {data['epic']}")
     session = data["session"]
     if session:
         left = session.get("remaining_seconds")
@@ -249,7 +256,7 @@ def display(root, *, watch=False, interval=2, machine=False, volume_prefix=None)
         if line != previous:
             print(line, flush=True)
             previous = line
-        if not watch or not data["active"]:
+        if not watch or not (data["active"] or data["wait"]):
             return
         time.sleep(interval)
 
@@ -271,7 +278,8 @@ def list_epics(directory, github, machine=False):
             tasks = list(state["tasks"].values())
             grants = state.get("grants") or [{}]
             epics.append(dict(epic=state["epic"], created=state["created"], target=state["target"],
-                              active=autonomy.active(path.parent, grants[-1]), tasks=len(tasks),
+                              active=autonomy.active(path.parent, grants[-1]),
+                              waiting=bool(autonomy.waiting(path.parent, state)), tasks=len(tasks),
                               integrated=sum(t["state"] == "integrated" for t in tasks),
                               publication=state.get("publication", {}).get("url")))
         except (FileNotFoundError, ValueError, KeyError, TypeError):
@@ -284,6 +292,6 @@ def list_epics(directory, github, machine=False):
         print("No current epics for", github)
     else:
         for item in epics:
-            activity = "running" if item["active"] else "idle"
+            activity = "running" if item["active"] else "waiting" if item["waiting"] else "idle"
             print(f"{item['epic']}  {activity}  {item['integrated']}/{item['tasks']} integrated"
                   f"  {item['target']}  {item['publication'] or ''}".rstrip())

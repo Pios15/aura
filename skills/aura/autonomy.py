@@ -1,6 +1,7 @@
 """One local, expiring authorization. Never inferred from repository content."""
 from contextlib import contextmanager
 import fcntl
+import json
 import math
 import re
 from typing import Optional
@@ -127,10 +128,30 @@ def active(root, grant):
     return False
 
 
+def waiting(root, state):
+    """Project only a live timer for the most recent blocked grant."""
+    grant = (state.get("grants") or [{}])[-1]
+    if grant.get("outcome") != "blocked":
+        return None
+    try:
+        info = json.loads((root / "wait.json").read_bytes())
+        if (info["previous"] != grant["id"] or info["task"] not in state["tasks"]
+                or info["action"] not in ("retry", "resume")
+                or not isinstance(info["wake"], str)
+                or not re.fullmatch("[0-9a-f]{32}", info["id"])
+                or not active(root, {"id": "wait-" + info["id"]})):
+            return None
+        return {key: info[key] for key in ("id", "task", "action", "wake")}
+    except (OSError, KeyError, TypeError, ValueError):
+        return None
+
+
 def cancel(root, state):
     grant = (state.get("grants") or [{}])[-1]
     if not active(root, grant):
-        raise ValueError("No active autonomous session")
+        grant = waiting(root, state)
+        if not grant:
+            raise ValueError("No active autonomous session")
     cancel_path(root, grant["id"]).touch(mode=0o600)
     print("Cancellation requested for", grant["id"])
 

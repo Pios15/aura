@@ -18,6 +18,34 @@ class StubProvider:
 
 
 class ProviderTests(unittest.TestCase):
+    def test_review_index_is_bounded_and_advisory(self):
+        import json
+        from reviews import evidence_index
+        ref = Candidate("attempt", "head", "hash", "report", "assignment", None, "evidence")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            run = root / ref.run
+            run.mkdir()
+            inventory = run / "changed-files.json"
+            (run / "worker.log").write_text("private conversation")
+            self.assertNotIn("paths", evidence_index(root, ref))
+            paths = [f"source/{n}.py" for n in range(20)]
+            inventory.write_text(json.dumps(paths))
+            index = evidence_index(root, ref)
+            self.assertEqual(index["paths"], paths[:12])
+            self.assertEqual(index["path_count"], 20)
+            self.assertTrue(index["inventory_omitted"])
+            self.assertNotIn("private conversation", json.dumps(index))
+            for invalid in ("[", "{}", "x" * 70000):
+                inventory.write_text(invalid)
+                self.assertTrue(evidence_index(root, ref)["inventory_omitted"])
+            inventory.write_text(json.dumps(["a" * 1000]))
+            self.assertEqual(evidence_index(root, ref)["paths"], [])
+            inventory.write_text(json.dumps(["misleading.py"]))
+            from dataclasses import replace
+            with self.assertRaisesRegex(ValueError, "Invalid review"):
+                review(root, {"one": replace(ref, patch_sha256="changed")}, {}, 10, 1024, "s", StubProvider)
+
     def test_candidate_matching_stays_in_engine(self):
         ref = Candidate("attempt", "head", "hash", "report", "assignment", None, "evidence")
         result = review(SRC, {"one": ref}, {}, 10, 1024, "session", StubProvider)

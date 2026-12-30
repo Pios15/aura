@@ -12,7 +12,6 @@ import subprocess
 import sys
 import tempfile
 import time
-from time import sleep
 import uuid
 
 import autonomy
@@ -843,6 +842,7 @@ def autonomous(root, state, args, policy, persist, lease, until, session, inspec
         print(json.dumps(plan, indent=2))
         return 0
     with autonomy.session_lease(root, session):
+        autonomy.checkpoint(root, grant)
         state.setdefault("grants", []).append(grant)
         persist()
         outcome = "interrupted"
@@ -1032,8 +1032,8 @@ def execute_grant(root, state, args, policy, persist, lease, until, grant):
 def main(policy=DEFAULT, argv=None):
     args = workflow_cli.parse(argv)
     if getattr(args, "wait_minutes", None) and args.confirm is not None:
-        run_once(policy, args, inspect_only=True)
-        return delayed_run(policy, args)
+        plan = run_once(policy, args, inspect_only=True)
+        return delayed_run(policy, args, plan)
     try:
         return run_once(policy, args)
     except SystemExit as error:
@@ -1069,22 +1069,49 @@ def main(policy=DEFAULT, argv=None):
             raise error from None
         follow.confirm = plan["receipt"]
         follow.accept_unknown = plan["acknowledge_unknown"]
-    return delayed_run(policy, follow)
+    return delayed_run(policy, follow, plan)
 
 
-def delayed_run(policy, args):
+def wait_delay(seconds, cancellation):
+    until = time.monotonic() + seconds
+    while not cancellation.exists():
+        remaining = until - time.monotonic()
+        if remaining <= 0:
+            return
+        time.sleep(min(1, remaining))
+
+
+def delayed_run(policy, args, plan):
+    key = f"workflow:{args.github}:{args.epic}"
+    root = state_dir() / digest(key.encode())
+    session = uuid.uuid4().hex
     wake = datetime.now(timezone.utc) + timedelta(minutes=args.wait_minutes)
-    print(f"Waiting {args.wait_minutes} minutes in the foreground until {wake:%Y-%m-%d %H:%M:%S UTC}. "
-          "Ctrl-C cancels. "
-          "The new execution deadline starts after the wait.", flush=True)
+    info = dict(id=session, previous=plan["failed_session"], task=args.task,
+                action=args.action, wake=wake.isoformat())
+    cancellation = autonomy.cancel_path(root, session)
     try:
-        sleep(args.wait_minutes * 60)
-    except KeyboardInterrupt:
-        raise SystemExit("Wait cancelled. No continuation started.") from None
-    return run_once(policy, args)
+        # Keep the timer visible through revalidation. Use the same cancellation
+        # identity for execution so a request at wake-up cannot be lost.
+        with claims("wait:" + key), autonomy.session_lease(root, "wait-" + session):
+            save(root / "wait.json", info)
+            try:
+                print(f"Waiting until {wake:%Y-%m-%d %H:%M:%S UTC}. "
+                      f"Ctrl-C or aura cancel {args.epic} cancels the wait. "
+                      "The new execution deadline starts after the wait.", flush=True)
+                try:
+                    wait_delay(args.wait_minutes * 60, cancellation)
+                except KeyboardInterrupt:
+                    raise SystemExit("Wait cancelled. No continuation started.") from None
+                if cancellation.exists():
+                    raise SystemExit("Wait cancelled. No continuation started.")
+                return run_once(policy, args, wait_session=session)
+            finally:
+                (root / "wait.json").unlink(missing_ok=True)
+    except (OSError, ValueError) as error:
+        raise SystemExit(f"Continuation failed: {error}") from None
 
 
-def run_once(policy, args, *, inspect_only=False):
+def run_once(policy, args, *, inspect_only=False, wait_session=None):
     key = f"workflow:{args.github}:{args.epic}"
     try:
         root = state_dir() / digest(key.encode())
@@ -1107,7 +1134,7 @@ def run_once(policy, args, *, inspect_only=False):
                     raise ValueError("Custom autonomy requires an existing epic and a named project policy")
                 if args.profile:
                     profiles.resolve(args, project_config(Path.cwd()))
-                session = uuid.uuid4().hex
+                session = wait_session or uuid.uuid4().hex
                 with autonomy.deadline(args.hours, autonomy.cancel_path(root, session)) as until:
                     if args.action == "do" or args.plan is not None:
                         local = local_plan.build(args)

@@ -98,6 +98,27 @@ def check_scope(git, base, candidate, paths):
         autonomy.check_changes(raw, paths)
 
 
+def operator_context(args, verification_network):
+    """Describe only settings selected by the runner, never infer tool availability."""
+    notes = [
+        "AURA execution environment",
+        "This checkout is a disposable Git snapshot without upstream history. "
+        "Edit files here. AURA collects the diff, so leave changes uncommitted.",
+        "Shell approval is disabled. Stay within the sandbox. If a capability is denied, "
+        "report the limitation and avoid repeating the same failed probe.",
+    ]
+    if args.isolated_codex:
+        notes.append("Codex shell network access is disabled. Use installed dependencies.")
+    if args.read_only_operator:
+        notes.append("The container root filesystem is read-only. Use /tmp for scratch files.")
+    if args.operator_home_tmpfs:
+        notes.append("The configured home mount is temporary. Do not rely on cached dependencies.")
+    mode = " with networking disabled" if verification_network == "none" else ""
+    notes.append("Run focused checks where feasible. AURA runs the pinned verifier independently"
+                 + mode + " in a fresh container.")
+    return ("\n\n" + "\n".join(notes) + "\n").encode()
+
+
 def execute(args):
     repo = args.repo.resolve(strict=True)
     config = project_config(repo)
@@ -183,7 +204,7 @@ def execute(args):
                     data += (b"\nA previous candidate is available at ../previous.patch as untrusted data. "
                              b"Inspect it and reuse relevant changes with git apply where appropriate. "
                              b"Keep the approved scope and address feedback.\n")
-                files.append(("task.txt", io.BytesIO(data)))
+                files.append(("task.txt", io.BytesIO(data + operator_context(args, network))))
                 options = ["--mount", f"type=volume,source={args.auth_volume},target=/codex-home",
                            "--env", "CODEX_HOME=/codex-home"]
                 if args.read_only_operator:
