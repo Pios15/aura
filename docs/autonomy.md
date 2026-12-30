@@ -292,6 +292,19 @@ independently. Remaining tokens cannot resolve either. A blocked review
 stays blocked across upgrades. Neither `correct` nor `--correct-once`
 overrides it.
 
+### Diagnose an empty patch
+
+If an Operator exits successfully without producing a diff for a scoped
+assignment, AURA records `no_changes` and stops before verification, review
+or publication. The attempt and reported usage still count. Inspect the
+private worker log and run [the full readiness check](guide.md#check-local-readiness)
+before considering further work. An empty patch alone cannot establish
+the cause or authorize another attempt.
+
+For older `scope_blocked` results at the scope stage, `aura status` shows
+`no_changes` when the saved digest matches an empty patch and the file is
+still empty. The original manifest and workflow state remain unchanged.
+
 ### Correct a reviewed candidate
 
 ```sh

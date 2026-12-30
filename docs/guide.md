@@ -58,6 +58,13 @@ only. Keep the same state directory for the commands in this example.
 If the project uses an adapter, review it and run `aura install` in the
 temporary state directory before exercising the new lock.
 
+The launcher creates `aura-projects` and its per-checkout directory under
+the state root with mode `0700`, including during local updates. It refuses
+symlinks, foreign ownership and group or other write access for background
+logs and new private metadata. If a previous launcher created an unsafe
+directory, inspect the reported path, ownership and contents before restoring
+private permissions. AURA leaves existing permissions unchanged.
+
 For epic 42, prepare plan.json and run each step when approved.
 
 ```sh
@@ -95,12 +102,22 @@ volume locks as dispatch. Busy slots fail the check. Diagnostics from
 login commands stay private.
 
 Each slot probe uses the pinned local image with networking disabled and
-the existing login volume mounted read-only. It runs no assignment and
-requests no model inference. A local login can still be expired. The
-probe cannot establish account quota, model access, nested sandbox support,
-verifier success or GitHub write permissions. A full check returns nonzero
-if any selected slot or the Reviewer fails. Inspect the reported slot
-before replacing a login or changing models.
+the existing login volume mounted read-only. Once a slot passes, a separate
+offline container runs `codex sandbox linux -- true` once for that image.
+It has an empty temporary Codex home, no login volume and no project mount.
+Neither check runs an assignment or requests model inference.
+
+A failed shell probe makes `doctor --full` exit nonzero. A namespace denial
+means the baseline container could not start a sandboxed command. Inspect
+the host and image configuration before dispatch. Renewing a login cannot
+fix this error. The probe keeps Docker's default seccomp policy and does
+not reproduce adapter-specific overrides. Check custom policies separately.
+Run this check explicitly before authorizing work, especially after changing
+the image, Codex version or host. Dispatch does not run it automatically.
+
+A local login can still be expired. The probe cannot establish account
+quota, model access, verifier success or GitHub write permissions. A full
+check also returns nonzero if any selected slot or the Reviewer fails.
 
 ## Run one GitHub issue
 

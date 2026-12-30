@@ -72,8 +72,20 @@ def digest(data):
     return hashlib.sha256(data).hexdigest()
 
 
+def ensure_private_state(local):
+    # mkdir(parents=True) applies its mode only to the final component.
+    for directory in (local.parent, local):
+        directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+        info = directory.lstat()
+        if directory.is_symlink() or info.st_uid != os.getuid() or info.st_mode & 0o022:
+            raise ValueError(f"Unsafe AURA state directory {directory}. Check ownership and write permissions.")
+
+
 def store(path, data):
-    path.parent.mkdir(parents=True, exist_ok=True)
+    if path == LOCK:
+        path.parent.mkdir(parents=True, exist_ok=True)
+    else:
+        ensure_private_state(path.parent)
     with tempfile.NamedTemporaryFile(mode="w", dir=path.parent, delete=False) as out:
         json.dump(data, out, indent=2)
         out.write("\n")
@@ -113,9 +125,7 @@ def background(args, local):
         raise ValueError("Run previews and help in the foreground")
     if args[0] in ("retry", "resume", "correct") and "--confirm" not in args:
         raise ValueError("Preview in the foreground first, then supply --confirm DIGEST")
-    local.mkdir(mode=0o700, parents=True, exist_ok=True)
-    if local.is_symlink() or local.stat().st_uid != os.getuid() or local.stat().st_mode & 0o022:
-        raise ValueError("Expected a trusted private project state directory")
+    ensure_private_state(local)
     # The detached launcher owns the lifetime of the locked helper directory.
     # It repeats lock verification and adapter checks before running any helper.
     with tempfile.NamedTemporaryFile(dir=local, prefix="background-", suffix=".log", delete=False) as log:

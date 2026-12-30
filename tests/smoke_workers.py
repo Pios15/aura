@@ -13,7 +13,7 @@ import uuid
 SRC = Path(__file__).resolve().parents[1] / "skills/aura"
 sys.path.insert(0, str(SRC))
 from runtime import digest, image_id, local_docker
-from preflight import check_slot
+from preflight import check_sandbox, check_slot
 
 SAMPLES = {
     "python": ("check.py", "assert 2 + 2 == 4\n", "python3 check.py"),
@@ -138,10 +138,15 @@ set -eu
 case "$*" in
   "exec --help") echo '--json --ignore-user-config --ignore-rules'; exit 0;;
   "login status") test ! -w /codex-home; exit;;
+  "sandbox linux -- true")
+    test "$CODEX_HOME" = /codex-home
+    test -w "$CODEX_HOME"
+    grep -q ' /codex-home .* - tmpfs ' /proc/self/mountinfo
+    exit;;
 esac
 test "$CODEX_HOME" = /codex-home
 grep -q ' /codex-home ' /proc/self/mountinfo
-if [ "$(cat)" = hold ]; then exec sleep 45; fi
+if [ "$(head -n 1)" = hold ]; then exec sleep 45; fi
 echo ok > worker-result
 """)
         stub.chmod(0o755)
@@ -157,6 +162,8 @@ echo ok > worker-result
                 os.environ["XDG_STATE_HOME"] = str(root / "state")
                 check_slot(docker, image_id(docker, name), name)
                 print("Read-only slot preflight passed")
+                check_sandbox(docker, image_id(docker, name))
+                print("Credential-free shell probe wiring passed")
             finally:
                 if previous is None:
                     os.environ.pop("XDG_STATE_HOME", None)

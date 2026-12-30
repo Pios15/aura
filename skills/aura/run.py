@@ -238,6 +238,9 @@ def execute(args):
                 partial.rename(candidate)
                 if args.allow:
                     report["patch_sha256"] = digest(candidate.read_bytes())
+                    if not candidate.stat().st_size:
+                        report.update(status="no_changes", stage="operator", exit_code=code)
+                        raise ValueError("Operator produced no changes. Inspect worker.log and run aura doctor --full.")
                     try:
                         check_scope(git, base, candidate, args.allow)
                     except (ValueError, subprocess.SubprocessError):

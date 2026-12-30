@@ -132,7 +132,12 @@ esac
         self.tool("docker", DOCKER.replace("    run)", """    run)
         echo "$*" >> "$HOME/slots"
         echo private-identifier >&2
-        case "$*" in *source=test-2,*) exit 11;; esac
+        case "$*" in
+            *source=test-2,*) exit 11;;
+            *"codex sandbox linux"*)
+                echo 'bwrap: No permissions to create new namespace' >&2
+                exit "${SANDBOX_EXIT:-0}";;
+        esac
         exit 0;;
     ignored)"""))
         subprocess.run(["git", "branch", "-M", "main"], cwd=self.repo, check=True, env=self.env)
@@ -148,11 +153,29 @@ esac
         self.assertIn("Operator slot 1 CLI", result.stdout)
         self.assertNotIn("private-identifier", result.stdout + result.stderr)
         flags = (self.root / "slots").read_text()
-        self.assertEqual(flags.count("--network=none"), 2)
+        self.assertEqual(flags.count("--network=none"), 3)
         self.assertEqual(flags.count("target=/codex-home,readonly,volume-nocopy"), 2)
         result = self.aura("doctor", "--full")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("Unverified", result.stdout)
+
+    def test_full_doctor_rejects_broken_shell_without_credentials_or_model_calls(self):
+        self.doctor_fixture()
+        self.env["SANDBOX_EXIT"] = "1"
+        result = self.aura("doctor", "--full")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Operator shell sandbox", result.stderr)
+        self.assertIn("Nested namespace creation denied", result.stderr)
+        self.assertNotIn("aura login", result.stderr)
+        self.assertNotIn("private-identifier", result.stdout + result.stderr)
+        runs = (self.root / "slots").read_text().split("run --rm")
+        probe, = [cmd for cmd in runs if "codex sandbox linux" in cmd]
+        self.assertIn("--network=none", probe)
+        self.assertIn("--read-only", probe)
+        self.assertIn("--cap-drop=ALL", probe)
+        self.assertIn("no-new-privileges", probe)
+        for forbidden in ("--mount", "unconfined", "codex exec", "login status", "source=test-"):
+            self.assertNotIn(forbidden, probe)
 
     def test_full_doctor_respects_adapter_volume_claim(self):
         from runtime import claims
@@ -488,6 +511,49 @@ echo '{"number":42,"id":14,"title":"Fix","body":"Add result","state":"open","upd
         self.assertEqual(json.loads(self.aura(*args, "--hours", "1").stdout)["hours"], 1)
         self.assertFalse(json.loads(self.aura("list", "--json").stdout)["epics"])
 
+    def test_scoped_empty_patch_is_not_a_scope_violation_or_a_retry(self):
+        subprocess.run(["git", "branch", "-M", "main"], cwd=self.repo, check=True, env=self.env)
+        self.assertEqual(self.aura("install").returncode, 0)
+        (self.repo / ".aura/config.json").write_text(json.dumps({"limits": {"attempts_per_task": 1}}))
+        self.tool("codex", """#!/bin/sh
+cat >/dev/null
+echo 'private diagnostic' >&2
+echo '{"type":"turn.completed","usage":{"input_tokens":44990,"output_tokens":2}}'
+""")
+        result = self.aura("do", "fixture", "--epic", "77", "--profile", "quick", "--allow", "result")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("no changes", result.stdout)
+        self.assertNotIn("outside authorized scope", result.stdout)
+        root = self.root / "state/aura" / digest(b"workflow:owner/project:77")
+        state = json.loads((root / "state.json").read_bytes())
+        task = state["tasks"]["objective"]
+        run = root / task["runs"][0]
+        self.assertEqual((run / "changes.patch").read_bytes(), b"")
+        self.assertFalse((run / "verify.log").exists())
+        self.assertFalse(state.get("review_sessions"))
+        self.assertFalse(state.get("publication"))
+        self.assertEqual(len(task["runs"]), 1)
+        manifest = run / "result.json"
+        report = json.loads(manifest.read_bytes())
+        self.assertEqual(report["status"], "no_changes")
+        self.assertEqual(report["patch_sha256"], digest(b""))
+        for status in ("no_changes", "scope_blocked"):
+            if status == "scope_blocked":
+                report.update(status=status, stage="scope")
+                manifest.write_text(json.dumps(report))
+            original = manifest.read_bytes()
+            data = json.loads(self.aura("status", "77", "--json").stdout)
+            self.assertEqual(data["usage"]["tokens"], 44992)
+            self.assertEqual(data["tasks"]["objective"]["last_result"], "no_changes")
+            self.assertNotIn("continuation", data["tasks"]["objective"])
+            text = self.aura("status", "77").stdout
+            self.assertIn("aura doctor --full", text)
+            self.assertNotIn("private diagnostic", text)
+            self.assertEqual(manifest.read_bytes(), original)
+        (run / "changes.patch").write_bytes(b"unexpected change")
+        data = json.loads(self.aura("status", "77", "--json").stdout)
+        self.assertEqual(data["tasks"]["objective"]["last_result"], "scope_blocked")
+
     def test_review_and_attempt_limits_are_independent(self):
         subprocess.run(["git", "branch", "-M", "main"], cwd=self.repo, check=True, env=self.env)
         self.assertEqual(self.aura("install").returncode, 0)
@@ -699,9 +765,19 @@ if test "$name" = final; then cat result extra > final; else echo "$name" > "$na
         for ref in ("HEAD", revision[:12], "0" * 40, "--help"):
             self.assertNotEqual(self.aura("update", "--local", ref).returncode, 0)
             self.assertEqual(lock.read_bytes(), original)
-        updated = self.aura("update", "--local", revision)
+        updated = subprocess.run([self.source / "aura", "update", "--local", revision],
+                                 cwd=self.repo, env=self.env, text=True, capture_output=True, umask=0o002)
         self.assertEqual(updated.returncode, 0, updated.stderr)
         self.assertIn(revision[:12], updated.stdout)
+        local, = (self.root / "state/aura-projects").iterdir()
+        self.assertEqual(local.stat().st_mode & 0o777, 0o700)
+        self.assertEqual(local.parent.stat().st_mode & 0o777, 0o700)
+        local.chmod(0o770)
+        try:
+            self.assertNotEqual(self.aura("background", "auto", "77", "--profile", "quick").returncode, 0)
+            self.assertEqual(local.stat().st_mode & 0o777, 0o770)
+        finally:
+            local.chmod(0o700)
         self.assertEqual(json.loads(lock.read_bytes())["commit"], revision)
         self.assertEqual(self.aura("verify").returncode, 0)
         self.assertEqual(self.aura("update", "--local", revision).returncode, 0)

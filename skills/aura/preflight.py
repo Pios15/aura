@@ -61,6 +61,28 @@ def check_slot(docker, image, volume):
             subprocess.run([*docker, "rm", "-f", name], stdout=discard, stderr=discard, timeout=15)
 
 
+def check_sandbox(docker, image):
+    """Start a local Codex shell with no project, login mount or network."""
+    name = "aura-sandbox-" + uuid.uuid4().hex
+    cmd = [*docker, "run", "--rm", "--name", name, "--pull=never", "--log-driver=none",
+           "--network=none", "--read-only", "--cap-drop=ALL", "--security-opt=no-new-privileges",
+           "--user", "1000:1000", "--pids-limit=128", "--memory=1g", "--cpus=1",
+           "--tmpfs", "/tmp:rw,exec,nosuid,nodev,size=64m,mode=1777", "--workdir", "/tmp",
+           "--tmpfs", "/codex-home:rw,exec,nosuid,nodev,size=64m,uid=1000,gid=1000,mode=0700",
+           "--env", "HOME=/tmp/home", "--env", "CODEX_HOME=/codex-home", "--env", "TMPDIR=/tmp",
+           "--entrypoint", "timeout", image, "-k", "2", "20", "sh", "-eu", "-c",
+           "mkdir -m 700 /tmp/home; codex sandbox linux -- true"]
+    with open(os.devnull, "wb") as discard, tempfile.TemporaryFile() as diagnostics:
+        try:
+            if bounded(cmd, subprocess.DEVNULL, discard, diagnostics, 30, 262144):
+                diagnostics.seek(0)
+                if b"no permissions to create new namespace" in diagnostics.read().lower():
+                    raise ValueError("Nested namespace creation denied by the host or container policy")
+                raise ValueError("Check Codex sandbox support, nested namespaces and container policy")
+        finally:
+            subprocess.run([*docker, "rm", "-f", name], stdout=discard, stderr=discard, timeout=15)
+
+
 def full(project, docker, image, slots):
     target = "refs/heads/" + project["target"]
     try:
@@ -72,6 +94,7 @@ def full(project, docker, image, slots):
         raise ValueError("Expected a committed verifier file")
     print("Found verifier on local target", target)
     failures = []
+    slot_ready = False
     for slot in [None, *slots]:
         label = "Host Reviewer" if slot is None else f"Operator slot {slot}"
         try:
@@ -79,6 +102,7 @@ def full(project, docker, image, slots):
                 check_reviewer()
             else:
                 check_slot(docker, image, project["volume_prefix"] + str(slot))
+                slot_ready = True
             print(label, "CLI and local login detected")
         except (ValueError, OSError, subprocess.SubprocessError) as error:
             renewal = ""
@@ -86,7 +110,13 @@ def full(project, docker, image, slots):
                 option = "--reviewer" if slot is None else f"--slot {slot}"
                 renewal = f". Renew with aura login {option}"
             failures.append(f"{label} failed. {error}{renewal}")
-    print("Unverified: credential expiry, model access, quota, nested sandbox and remote writes.")
+    if slot_ready:
+        try:
+            check_sandbox(docker, image)
+            print("Operator shell sandbox started in the offline baseline container")
+        except (ValueError, OSError, subprocess.SubprocessError) as error:
+            failures.append(f"Operator shell sandbox failed. {error}. Resolve this before dispatch.")
+    print("Unverified: credential expiry, model access, quota, adapter-specific runtime settings and remote writes.")
     if failures:
         raise ValueError("\n".join(failures))
 

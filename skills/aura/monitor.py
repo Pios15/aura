@@ -6,6 +6,7 @@ import time
 
 import autonomy
 from contracts import ambiguous_retry, interrupted_verification
+from runtime import digest
 from usage import combined_usage, operator_result, reviewer_usage, session_usage, summarize, usage_summary
 
 HINTS = {
@@ -46,7 +47,15 @@ def next_action(task, active, waiting):
 
 def attempt_reports(root, runs):
     for name in runs:
-        yield operator_result(root / name / "result.json")
+        run = root / name
+        report = operator_result(run / "result.json")
+        # Early scoped runs sent even an empty patch to git apply.
+        if (report.get("status") == "scope_blocked" and report.get("stage") == "scope"
+                and report.get("patch_sha256") == digest(b"")):
+            patch = run / "changes.patch"
+            if not patch.is_symlink() and patch.is_file() and patch.stat().st_size == 0:
+                report = dict(report, status="no_changes")
+        yield report
 
 
 def snapshot(root, state, now=None, *, volume_prefix=None):
@@ -98,6 +107,8 @@ def snapshot(root, state, now=None, *, volume_prefix=None):
                 telemetry = "unavailable"
             item["telemetry"] = telemetry
             item["last_result"] = result.get("status", "unavailable")
+            if task["state"] == "failed" and item["last_result"] == "no_changes":
+                item["next_action"] = "inspect_empty_patch"
             if (task["state"] in ("failed", "interrupted") and "recheck" not in task
                     and (interrupted_verification(result) or result.get("status") == "verification_failed")):
                 item["next_action"] = "inspect_then_reverify"
@@ -221,6 +232,8 @@ def render(data):
         lines.append("  ".join(parts))
         if task.get("continuation"):
             lines.append(f"  Preview with aura {task['continuation']} {data['epic']} {key} --profile standard")
+        if task["next_action"] == "inspect_empty_patch":
+            lines.append("  Operator produced no changes. Inspect worker.log and run aura doctor --full.")
         if task["next_action"] == "inspect_then_reverify":
             lines.append(f"  After inspection run aura reverify {data['epic']} {key}")
     usage = data["usage"]
@@ -263,7 +276,6 @@ def display(root, *, watch=False, interval=2, machine=False, volume_prefix=None)
 
 def list_epics(directory, github, machine=False):
     """Discover only live project directories, excluding archives and raw evidence."""
-    from runtime import digest
     epics = []
     for path in directory.glob("*/state.json"):
         if len(path.parent.name) != 64 or path.parent.is_symlink() or path.is_symlink():

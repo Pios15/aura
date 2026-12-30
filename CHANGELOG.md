@@ -3,6 +3,11 @@
 - [Submit a background job](docs/autonomy.md#keep-working-after-closing-a-terminal)
   with a private log and the usual approval checks. No automatic restarts.
 - Observe and cancel a confirmed provider wait from another terminal.
+- Create private project state directories even under a shared umask.
+- [Check shell sandbox startup](docs/guide.md#check-local-readiness) offline
+  with `aura doctor --full` before spending an Operator attempt.
+- [Identify empty scoped patches](docs/autonomy.md#diagnose-an-empty-patch)
+  separately from unauthorized edits, including in historical status output.
 - Describe the execution environment to Operators and give Reviewers a
   [bounded evidence index](docs/autonomy.md#review-and-recovery). Actual
   token savings and review quality need matched live trials.

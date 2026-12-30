@@ -997,6 +997,8 @@ def execute_grant(root, state, args, policy, persist, lease, until, grant):
                 if task["state"] == "failed":
                     report = root / task["runs"][-1] / "result.json"
                     result = read_result(report.read_bytes()) if report.exists() else {}
+                    if result.get("status") == "no_changes":
+                        raise ValueError("Operator produced no changes. Inspect worker.log and run aura doctor --full.")
                     if result.get("status") == "scope_blocked":
                         raise ValueError("Candidate outside authorized scope")
                     if result.get("provider_hint") == "authentication":
