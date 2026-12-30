@@ -76,7 +76,7 @@ def check_sandbox(docker, image):
         try:
             if bounded(cmd, subprocess.DEVNULL, discard, diagnostics, 30, 262144):
                 diagnostics.seek(0)
-                if b"no permissions to create new namespace" in diagnostics.read().lower():
+                if re.search(rb"\bno permissions to create (?:a )?new namespace\b", diagnostics.read(), re.I):
                     raise ValueError("Nested namespace creation denied by the host or container policy")
                 raise ValueError("Check Codex sandbox support, nested namespaces and container policy")
         finally:

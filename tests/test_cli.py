@@ -135,7 +135,7 @@ esac
         case "$*" in
             *source=test-2,*) exit 11;;
             *"codex sandbox linux"*)
-                echo 'bwrap: No permissions to create new namespace' >&2
+                echo "$SANDBOX_DIAGNOSTIC" >&2
                 exit "${SANDBOX_EXIT:-0}";;
         esac
         exit 0;;
@@ -162,20 +162,31 @@ esac
     def test_full_doctor_rejects_broken_shell_without_credentials_or_model_calls(self):
         self.doctor_fixture()
         self.env["SANDBOX_EXIT"] = "1"
-        result = self.aura("doctor", "--full")
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("Operator shell sandbox", result.stderr)
-        self.assertIn("Nested namespace creation denied", result.stderr)
-        self.assertNotIn("aura login", result.stderr)
-        self.assertNotIn("private-identifier", result.stdout + result.stderr)
+        denied = "Nested namespace creation denied by the host or container policy"
+        generic = "Check Codex sandbox support, nested namespaces and container policy"
+        cases = (
+            ("bwrap: No permissions to create new namespace", denied),
+            ("bwrap: No permissions to create a new namespace", denied),
+            ("bwrap: Failed to open a file", generic),
+        )
+        for diagnostic, expected in cases:
+            with self.subTest(diagnostic=diagnostic):
+                self.env["SANDBOX_DIAGNOSTIC"] = diagnostic
+                result = self.aura("doctor", "--full", "--slot", "1")
+                self.assertEqual(result.returncode, 1)
+                self.assertIn("Operator shell sandbox failed. " + expected, result.stderr)
+                for private in (diagnostic, "private-identifier", "aura login"):
+                    self.assertNotIn(private, result.stdout + result.stderr)
         runs = (self.root / "slots").read_text().split("run --rm")
-        probe, = [cmd for cmd in runs if "codex sandbox linux" in cmd]
-        self.assertIn("--network=none", probe)
-        self.assertIn("--read-only", probe)
-        self.assertIn("--cap-drop=ALL", probe)
-        self.assertIn("no-new-privileges", probe)
-        for forbidden in ("--mount", "unconfined", "codex exec", "login status", "source=test-"):
-            self.assertNotIn(forbidden, probe)
+        probes = [cmd for cmd in runs if "codex sandbox linux" in cmd]
+        self.assertEqual(len(probes), len(cases))
+        for probe in probes:
+            self.assertIn("--network=none", probe)
+            self.assertIn("--read-only", probe)
+            self.assertIn("--cap-drop=ALL", probe)
+            self.assertIn("no-new-privileges", probe)
+            for forbidden in ("--mount", "unconfined", "codex exec", "login status", "source=test-"):
+                self.assertNotIn(forbidden, probe)
 
     def test_full_doctor_respects_adapter_volume_claim(self):
         from runtime import claims
