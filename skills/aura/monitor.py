@@ -74,6 +74,7 @@ def snapshot(root, state, now=None, *, volume_prefix=None):
                 left = datetime.fromisoformat(grant["expires"]) - now
                 session["remaining_seconds"] = max(0, int(left.total_seconds()))
     tasks = {}
+    attempt_limit = state.get("limits", {}).get("attempts_per_task", 0)
     for key, task in state["tasks"].items():
         waiting = [dep for dep in task["depends"] if state["tasks"][dep]["state"] != "integrated"]
         stage = task.get("stage", task["state"])
@@ -128,6 +129,12 @@ def snapshot(root, state, now=None, *, volume_prefix=None):
                 item["reviewer_hint"] = hint
                 if hint == "authentication":
                     item["next_action"] = "renew_reviewer_login_then_resume"
+        if attempt_limit and item["attempts"] >= attempt_limit and task["state"] in ("review", "failed"):
+            item["attempt_limit"] = attempt_limit
+            if item.get("continuation") in ("correct", "retry"):
+                del item["continuation"]
+                if item["verdict"] == "changes_requested":
+                    item["next_action"] = "task_attempt_limit_reached"
         item["stage"] = stage
         tasks[key] = item
     pub = state.get("publication", {})
@@ -170,6 +177,8 @@ def render(data):
                 lines.append("Session stopped new provider calls · " + session["token_stop"].replace("_", " "))
     for key, task in data["tasks"].items():
         parts = [key, task["stage"], f"{task['attempts']} attempts"]
+        if task.get("attempt_limit"):
+            parts.append(f"Operator limit reached ({task['attempt_limit']} per task)")
         if task["attempts"]:
             usage = task["operator_usage"]
             if task["telemetry"] != "reported":

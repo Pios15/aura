@@ -413,6 +413,42 @@ echo '{"number":42,"id":14,"title":"Fix","body":"Add result","state":"open","upd
         self.assertEqual(json.loads(self.aura(*args, "--hours", "1").stdout)["hours"], 1)
         self.assertFalse(json.loads(self.aura("list", "--json").stdout)["epics"])
 
+    def test_review_and_attempt_limits_are_independent(self):
+        subprocess.run(["git", "branch", "-M", "main"], cwd=self.repo, check=True, env=self.env)
+        self.assertEqual(self.aura("install").returncode, 0)
+        config = self.repo / ".aura/config.json"
+        self.tool("codex", """#!/bin/sh
+cat >/dev/null
+touch result
+echo '{"type":"turn.completed","usage":{"input_tokens":10,"output_tokens":2}}'
+""")
+        for epic, verdict, cap in (("71", "blocked", 1), ("72", "blocked", 2),
+                                   ("73", "changes_requested", 1)):
+            with self.subTest(verdict=verdict, cap=cap):
+                config.write_text(json.dumps({"limits": {"attempts_per_task": cap}}))
+                self.env["VERDICT_objective"] = verdict
+                flags = ["--correct-once"] if cap == 2 else []
+                result = self.aura("do", "fixture", "--epic", epic, "--profile", "quick",
+                                   "--allow", "result", "--session-tokens", "1000", *flags)
+                self.assertNotEqual(result.returncode, 0)
+                status = self.aura("status", epic, "--json")
+                data = json.loads(status.stdout)
+                self.assertEqual(data["session"]["usage"]["tokens"], 35)
+                task = data["tasks"]["objective"]
+                self.assertEqual(task["verdict"], verdict)
+                self.assertEqual(task["attempts"], 1)
+                self.assertNotIn("continuation", task)
+                self.assertEqual(task["next_action"], "human_decision" if verdict == "blocked"
+                                 else "task_attempt_limit_reached")
+                message = self.aura("status", epic).stdout
+                self.assertEqual("Operator limit reached" in message, cap == 1)
+                self.assertNotIn("aura correct", message)
+                refused = self.aura("correct", epic, "objective", "--profile", "quick")
+                self.assertNotEqual(refused.returncode, 0)
+                self.assertIn("human decision" if verdict == "blocked" else "attempts_per_task=1",
+                              refused.stderr)
+                self.assertEqual(self.aura("status", epic, "--json").stdout, status.stdout)
+
     def test_correct_one_task_uses_prior_patch_and_preserves_receipts(self):
         subprocess.run(["git", "branch", "-M", "main"], cwd=self.repo, check=True, env=self.env)
         self.assertEqual(self.aura("install").returncode, 0)

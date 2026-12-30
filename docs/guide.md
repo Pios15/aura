@@ -609,6 +609,10 @@ They also apply to combined verification.
 
 - `attempts_per_task`, `attempts_per_epic` and `attempts_per_day` count reserved
   Operator runs, including retries, rejected work and interrupted runs.
+  For new projects that want one implementation and one possible correction,
+  set `attempts_per_task` to 2 before planning. An earlier failed attempt
+  also consumes a slot. Authorize automatic correction with `--correct-once`
+  only when appropriate. See [review stops](autonomy.md#interpret-a-review-stop).
 - `attempt_cost_cents` is your estimate for one attempt. Set it above zero
   to use `epic_budget_cents` or `daily_budget_cents`. These constrain estimated
   spending. Actual provider charges can differ.

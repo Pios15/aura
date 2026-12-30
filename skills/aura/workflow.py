@@ -876,6 +876,9 @@ def autonomous(root, state, args, policy, persist, lease, until, session, inspec
 
 def require_correction(state, task, ref):
     record = task.get("review") or {}
+    if record.get("verdict") == "blocked":
+        raise ValueError("Reviewer blocked this candidate. Inspect the findings for a human decision "
+                         "or missing evidence. A correction cannot override the verdict.")
     if (record.get("verdict") != "changes_requested" or record not in task.get("reviews", [])
             or record.get("provider") != codex_provider.NAME or not record.get("session")
             or not record.get("time") or not record.get("findings")

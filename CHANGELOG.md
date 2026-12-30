@@ -4,6 +4,8 @@
   a new objective or batch before launching workers.
 - [Correct one reviewed candidate](docs/autonomy.md#correct-a-reviewed-candidate)
   on the original task. Detect insufficient attempt capacity up front.
+- Clarify [which security findings require an owner decision](docs/autonomy.md#interpret-a-review-stop).
+  Status now shows exhausted task attempts alongside the review verdict.
 - [Wait for a provider limit](docs/autonomy.md#wait-for-a-provider-limit)
   with one explicit confirmation and fresh checks after the delay.
 

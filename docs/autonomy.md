@@ -245,6 +245,21 @@ assignments to be integrated and still runs the normal publication gates.
 An existing verdict requires inspection, not an automatic second opinion.
 Use `auto` for broader continuation only when all eligible work is authorized.
 
+### Interpret a review stop
+
+The Reviewer must identify the violated requirement, a failure scenario and
+a regression check for a correctable defect. For example, a new log entry
+that skips an existing mandatory redaction step can receive
+`changes_requested` when the correction fits the approved scope.
+Choosing which data may be logged requires an owner decision and receives
+`blocked`. Missing evidence or uncertainty also takes precedence over a
+correctable finding. Inspect the private findings for the specific question.
+
+`aura status` shows a human decision and an exhausted Operator attempt limit
+independently. Remaining tokens cannot resolve either. A blocked review
+stays blocked across upgrades. Neither `correct` nor `--correct-once`
+overrides it.
+
 ### Correct a reviewed candidate
 
 ```sh
