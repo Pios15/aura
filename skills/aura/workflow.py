@@ -12,6 +12,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from time import sleep
 import uuid
 
 import autonomy
@@ -19,6 +20,7 @@ import codex_provider
 import continuation
 import ledger
 import local_plan
+import profiles
 import publication
 import reviews
 import scheduler
@@ -174,7 +176,12 @@ def initialize(args, root, policy=DEFAULT, *, local=None):
             state["local_objective"] = True
             state["public_title"] = local.public_title
             for key, task in records.items():
-                approve_task(staging, state, task, local.approvals[key], policy)
+                options = local.approvals[key]
+                options.preview = args.preview
+                approve_task(staging, state, task, options, policy)
+            preflight_capacity(state, args)
+            if args.preview:
+                return state
         save(staging / "state.json", state)
         staging.rename(root)
         ledger.sync_directory(root.parent)
@@ -286,7 +293,7 @@ def approve_task(root, state, task, args, policy):
             raise ValueError("Reuse requires a completed candidate on the current base")
         task["reuse"] = dict(run=run, sha256=previous["patch_sha256"], base=state["head"])
     worker = task.get("worker", state.get("worker"))
-    if worker:
+    if worker and not getattr(args, "preview", False):
         print(f"Operator {worker['model']} ({worker['reasoning_effort']})")
     if task["runs"]:
         show_usage(state)
@@ -326,6 +333,19 @@ def check_budget(limits, period, attempts, count, *, acknowledged_run=None):
         if (period != "epic" or usage["unknown_usage"] != 1 or len(acknowledged) != 1
                 or usage_summary(acknowledged)["unknown_usage"] != 1):
             raise ValueError(f"{period} token threshold blocked: usage unavailable")
+
+
+def preflight_capacity(state, args):
+    """Check planned correction capacity before spending. Dispatch rechecks under lock."""
+    counts = profiles.role_limits(state, args)
+    if args.correct_once and counts["operator_attempts"]:
+        limits = state.get("limits", LIMIT_DEFAULTS)
+        count = counts["operator_attempts"]
+        check_budget(limits, "epic", state.get("attempts", []), count)
+        with claims("daily-budget"):
+            path = state_dir() / ("usage-" + now()[:10] + ".json")
+            check_budget(limits, "day", json.loads(path.read_bytes()) if path.exists() else [], count)
+    return counts
 
 
 def reserve_wave(root, state, queue, policy, *, durable=False, grant=None):
@@ -740,7 +760,7 @@ def validate_integration(root, state, policy, *, complete=True):
                 verification_network=state.get("verification_network", "default"))
 
 
-def autonomous(root, state, args, policy, persist, lease, until, session):
+def autonomous(root, state, args, policy, persist, lease, until, session, inspect_only=False):
     if state["target"] != args.target:
         raise ValueError("Configured target differs from planned target")
     tasks = state["tasks"]
@@ -758,21 +778,35 @@ def autonomous(root, state, args, policy, persist, lease, until, session):
         raise ValueError("Choose positive concurrency within the plan's pinned jobs limit")
     if args.shared_review and args.jobs < 2:
         raise ValueError("Shared review requires a parallel wave")
+    counts = preflight_capacity(state, args)
+    session_tokens = args.session_tokens
+    if args.profile and session_tokens is None:
+        # A profile with no token setting must not silently drop a prior threshold.
+        previous = next((g["session_tokens"] for g in reversed(state.get("grants", []))
+                         if g.get("session_tokens")), None)
+        session_tokens = min(filter(None, (previous, args.profile_limits["session_tokens"])), default=None)
     expires = datetime.now(timezone.utc) + timedelta(seconds=until - time.monotonic())
-    grant = dict(id=session, session_tokens=args.session_tokens, jobs=args.jobs,
+    grant = dict(id=session, session_tokens=session_tokens, jobs=args.jobs,
                  shared_review=args.shared_review, uid=os.getuid(), started=now(),
                  hours=args.hours, expires=expires.isoformat(),
                  github=state["github"], target=state["target"], epic=state["epic"],
                  paths=paths, draft=args.draft, correct_once=args.correct_once, base=state["base"], head=state["head"],
                  approvals={key: t["approval"] for key, t in tasks.items() if "approval" in t})
-    if args.action in ("retry", "resume"):
+    grant["role_limits"] = counts
+    if args.profile:
+        grant["profile"] = args.profile_limits
+    if args.action in ("retry", "resume", "correct"):
         task = tasks[args.task]
         current(task, state, policy)
         ref = None
-        if args.action == "resume":
-            if task["state"] != "review" or task.get("review") or not task["runs"]:
-                raise ValueError("Resume requires a verified candidate awaiting independent review")
+        if args.action in ("resume", "correct"):
+            if task["state"] != "review" or not task["runs"]:
+                raise ValueError("Expected a verified candidate")
+            if args.action == "resume" and task.get("review"):
+                raise ValueError("Resume requires a candidate awaiting independent review")
             ref, patch = approved_candidate(root, state, task, policy)
+            if args.action == "correct":
+                require_correction(state, task, ref)
             check_scope(root / "objects.git", ref.base, apply_tree(root, ref.base, patch), task["allowed_files"])
         plan = continuation.prepare(root, state, args, grant, policy, ref)
         if args.action == "retry":
@@ -796,13 +830,15 @@ def autonomous(root, state, args, policy, persist, lease, until, session):
     # Validate once while holding the epic lease. Subsequent waves can only
     # advance this chain through integrate(), which checks each new commit.
     validate_integration(root, state, policy, complete=False)
-    if args.action == "auto" and args.preview:
+    if args.action in ("auto", "do") and args.preview:
         for key, task in tasks.items():
             if task.get("approval") != approval(state, task, policy):
                 raise ValueError(f"Missing or stale approval for {key}")
             current(task, state, policy)
         print(json.dumps(continuation.summary(state, grant), indent=2))
         return 0
+    if "continuation" in grant and inspect_only:
+        return plan
     if "continuation" in grant and args.confirm is None:
         print(json.dumps(plan, indent=2))
         return 0
@@ -828,15 +864,30 @@ def autonomous(root, state, args, policy, persist, lease, until, session):
             durable = json.loads((root / "state.json").read_bytes())
             durable["grants"][-1].update(outcome=outcome, ended=now())
             save(root / "state.json", durable)
+            if outcome == "blocked":
+                args.limit_stop = continuation.limit_stop(root, durable, session)
+                if args.limit_stop:
+                    action, task, hint, _ = args.limit_stop
+                    print(f"Provider {hint.replace('_', ' ')} stopped {task}. Check the provider reset time. "
+                          f"Preview with aura {action} {args.epic} {task} --profile standard --wait-minutes MINUTES",
+                          file=sys.stderr)
     return 0
+
+
+def require_correction(state, task, ref):
+    record = task.get("review") or {}
+    if (record.get("verdict") != "changes_requested" or record not in task.get("reviews", [])
+            or record.get("provider") != codex_provider.NAME or not record.get("session")
+            or not record.get("time") or not record.get("findings")
+            or record.get("candidate") != asdict(ref) or ref.base != state["head"]):
+        raise ValueError("Correction requires a recorded changes-requested review on the current base")
 
 
 def prepare_correction(root, state, key, policy, grant):
     task = state["tasks"][key]
     record = task["review"]
     ref, _ = approved_candidate(root, state, task, policy)
-    if record["candidate"] != asdict(ref) or ref.base != state["head"]:
-        raise ValueError("Stale correction request")
+    require_correction(state, task, ref)
     # Prepare on a copy so a veto leaves the prior review intact.
     revised = dict(task, state="rejected", reason=record["findings"])
     options = argparse.Namespace(volume=task["volume"], simple="worker" in task,
@@ -889,7 +940,8 @@ def execute_grant(root, state, args, policy, persist, lease, until, grant):
         persist()
         return 0
 
-    waves = [[args.task]] if args.action == "resume" else scheduler.waves(tasks, args.jobs)
+    scoped = args.action in ("resume", "correct")
+    waves = [[args.task]] if scoped else scheduler.waves(tasks, args.jobs)
     for wave in waves:
         if time.monotonic() >= until:
             raise autonomy.Expired()
@@ -961,7 +1013,7 @@ def execute_grant(root, state, args, policy, persist, lease, until, grant):
             persist()
             if task["state"] == "integrated":
                 print(key, "integrated", flush=True)
-    required = [tasks[args.task]] if args.action == "resume" else tasks.values()
+    required = [tasks[args.task]] if scoped else tasks.values()
     if any(t["state"] != "integrated" for t in required):
         raise ValueError("Some assignments need attention. Publication withheld.")
     if args.draft:
@@ -976,6 +1028,60 @@ def execute_grant(root, state, args, policy, persist, lease, until, grant):
 
 def main(policy=DEFAULT, argv=None):
     args = workflow_cli.parse(argv)
+    if getattr(args, "wait_minutes", None) and args.confirm is not None:
+        run_once(policy, args, inspect_only=True)
+        return delayed_run(policy, args)
+    try:
+        return run_once(policy, args)
+    except SystemExit as error:
+        stop = getattr(args, "limit_stop", None)
+        if not stop:
+            raise
+        action, task, _, session = stop
+        if policy is not DEFAULT or not (sys.stdin.isatty() and sys.stderr.isatty() and sys.stdout.isatty()):
+            raise
+        # The previous lease and deadline have ended. Only offer the failed role.
+        try:
+            delay = input("Minutes until retry (1–10080, Enter to stop)? ").strip()
+            if not delay.isascii() or not delay.isdecimal() or len(delay) > 5 or not 1 <= int(delay) <= 10080:
+                raise error
+            follow = argparse.Namespace(github=args.github, epic=args.epic, target=args.target,
+                                        action=action, task=task, plan=None, allow=None, jobs=1,
+                                        shared_review=False, correct_once=False, profile=args.profile,
+                                        hours=args.hours, session_tokens=args.session_tokens,
+                                        draft=action == "resume" and args.draft, wait_minutes=int(delay),
+                                        confirm=None, accept_unknown=False, failed_session=session)
+            plan = run_once(policy, follow, inspect_only=True)
+            print(json.dumps(plan, indent=2))
+            scope = ("one Operator and verification, then stop before review" if action == "retry"
+                     else "one independent review and integration if approved")
+            publication = "draft PR allowed" if plan["draft"] else "no publication"
+            print(f"Authorize {scope} · {plan['hours'] * 60:g} minutes · {publication}")
+            if plan["acknowledge_unknown"]:
+                print("The failed Operator may have consumed tokens. Usage is unknown.")
+            consent = "accept unknown" if plan["acknowledge_unknown"] else "yes"
+            if input(f"Continue once after {delay} minutes? Type '{consent}' to authorize: ").strip() != consent:
+                raise error
+        except EOFError:
+            raise error from None
+        follow.confirm = plan["receipt"]
+        follow.accept_unknown = plan["acknowledge_unknown"]
+    return delayed_run(policy, follow)
+
+
+def delayed_run(policy, args):
+    wake = datetime.now(timezone.utc) + timedelta(minutes=args.wait_minutes)
+    print(f"Waiting {args.wait_minutes} minutes in the foreground until {wake:%Y-%m-%d %H:%M:%S UTC}. "
+          "Ctrl-C cancels. "
+          "The new execution deadline starts after the wait.", flush=True)
+    try:
+        sleep(args.wait_minutes * 60)
+    except KeyboardInterrupt:
+        raise SystemExit("Wait cancelled. No continuation started.") from None
+    return run_once(policy, args)
+
+
+def run_once(policy, args, *, inspect_only=False):
     key = f"workflow:{args.github}:{args.epic}"
     try:
         root = state_dir() / digest(key.encode())
@@ -992,24 +1098,28 @@ def main(policy=DEFAULT, argv=None):
                 print(root)
                 return 0
             path = root / "state.json"
-            if args.action in ("auto", "do", "retry", "resume"):
+            if args.action in ("auto", "do", "retry", "resume", "correct"):
                 if policy is not DEFAULT and (args.action == "do" or args.plan is not None
                                               or not policy.name or policy.name == DEFAULT.name):
                     raise ValueError("Custom autonomy requires an existing epic and a named project policy")
+                if args.profile:
+                    profiles.resolve(args, project_config(Path.cwd()))
                 session = uuid.uuid4().hex
                 with autonomy.deadline(args.hours, autonomy.cancel_path(root, session)) as until:
                     if args.action == "do" or args.plan is not None:
                         local = local_plan.build(args)
                         plan = argparse.Namespace(**vars(args), repo=Path.cwd(), base="refs/heads/" + args.target,
                                                   model=None, reasoning_effort=None, from_issues=False)
-                        initialize(plan, root, policy, local=local)
+                        preview = initialize(plan, root, policy, local=local)
+                        if args.preview:
+                            return autonomous(root, preview, args, policy, None, lease, until, session)
                         print(f"Local epic {args.epic} · aura watch {args.epic}", flush=True)
                     state = load_state(path, args.github, args.epic)
                     if (state.get("policy") != policy.name
                             or state.get("operator_flags") != policy.configure_operator().flags()
                             or (policy is not DEFAULT and state.get("local_objective"))):
                         raise ValueError("Incompatible autonomous plan")
-                    return autonomous(root, state, args, policy, lambda: save(path, state), lease, until, session)
+                    return autonomous(root, state, args, policy, lambda: save(path, state), lease, until, session, inspect_only)
             state = load_state(path, args.github, args.epic)
             if args.action not in ("status", "archive") and (
                     state.get("policy", "default") != policy.name or

@@ -48,6 +48,7 @@ def prepare(root, state, args, grant, policy, candidate):
     if any(state["tasks"][key]["state"] != "integrated" for key in task["depends"]):
         raise ValueError("Unfinished prerequisites")
     retry = args.action == "retry"
+    correct = args.action == "correct"
     if retry:
         evidence, unknown = failed_operator(root, state, task, policy.task_bytes(task))
         if args.confirm is not None and unknown != args.accept_unknown:
@@ -60,14 +61,28 @@ def prepare(root, state, args, grant, policy, candidate):
     plan = dict(action=args.action, task=args.task, run=task["runs"][-1], evidence=evidence,
                 approval=task["approval"], paths=task["allowed_files"], github=state["github"],
                 epic=state["epic"], head=state["head"], target=state["target"], policy=state["policy"],
-                hours=args.hours, session_tokens=args.session_tokens, limits=state["limits"],
+                hours=args.hours, session_tokens=grant["session_tokens"], limits=state["limits"],
                 image=state["image"], verification_network=state["verification_network"],
-                operator_attempts=int(retry), review_sessions=int(not retry),
+                operator_attempts=int(retry or correct), review_sessions=int(not retry),
                 integrates_after_review=not retry, operator_usage=operators,
-                operator=task.get("worker", state["worker"]) if retry else None,
-                reviewer=None if retry else state["reviewer"], draft=grant["draft"], corrections=0,
+                operator=task.get("worker", state["worker"]) if retry or correct else None,
+                reviewer=None if retry else state["reviewer"], draft=grant["draft"], corrections=int(correct),
                 combined_usage=combined_usage(state, operators, reviewer_usage(state)),
                 acknowledge_unknown=unknown)
+    if getattr(args, "wait_minutes", None):
+        if not state.get("grants"):
+            raise ValueError("No previous autonomous session")
+        session = state["grants"][-1]["id"]
+        stop = limit_stop(root, state, session)
+        if (not stop or stop[:2] != (args.action, args.task)
+                or getattr(args, "failed_session", session) != session):
+            raise ValueError("Waiting requires a matching provider limit in the latest blocked session")
+        plan.update(wait_minutes=args.wait_minutes, provider_hint=stop[2], failed_session=session)
+    if "profile" in grant:
+        plan["profile"] = grant["profile"]
+    if correct:
+        plan["review_session"] = task["review"]["session"]
+        plan["reference_sha256"] = candidate.patch_sha256
     # Include the last durable state so a consumed receipt cannot authorize a replay.
     receipt = digest(json.dumps([plan, state], sort_keys=True).encode())
     if args.confirm is not None and args.confirm != receipt:
@@ -86,8 +101,38 @@ def summary(state, grant):
     return dict(github=state["github"], epic=state["epic"], target=state["target"], head=state["head"],
                 policy=state["policy"], image=state["image"], verification_network=state["verification_network"],
                 paths=grant["paths"], tasks=tasks, jobs=grant["jobs"], hours=grant["hours"],
+                profile=grant.get("profile"), role_limits=grant["role_limits"],
                 reviewer=state["reviewer"], shared_review=grant["shared_review"],
                 session_tokens=grant["session_tokens"], limits=state["limits"],
                 draft=grant["draft"], correct_once=grant["correct_once"], automatic_retries=0,
                 operator_usage=operators, reviewer_usage=reviewers,
                 combined_usage=combined_usage(state, operators, reviewers))
+
+
+def limit_stop(root, state, session):
+    """Offer one unambiguous failed role. Hints never authorize a continuation."""
+    grant = state["grants"][-1]
+    if grant["id"] != session or grant.get("outcome") != "blocked" or grant.get("token_stop"):
+        return None
+    stops = []
+    for key, task in state["tasks"].items():
+        if task["state"] == "review" and not task.get("review"):
+            if not any(r.get("grant_id") == session and key in r["tasks"] for r in state.get("review_sessions", [])):
+                continue
+            action, hint = "resume", task.get("review_hint")
+        elif task["state"] == "failed" and task["runs"]:
+            path = root / task["runs"][-1] / "result.json"
+            if not any(a.get("grant_id") == session and a["result"] == str(path) for a in state["attempts"]):
+                continue
+            try:
+                result = read_result(path.read_bytes())
+            except (OSError, ValueError):
+                continue
+            if result.get("status") != "operator_failed":
+                continue
+            action, hint = "retry", result.get("provider_hint")
+        else:
+            continue
+        if hint in ("quota", "rate_limit"):
+            stops.append((action, key, hint, session))
+    return stops[0] if len(stops) == 1 else None

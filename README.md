@@ -43,10 +43,11 @@ commits private and runs from the committed local target branch.
 
 ```sh
 aura do "Document the parser's empty input behavior" \
-  --hours 1 --allow docs/parser.md --simple
+  --profile standard --allow docs/parser.md --simple
 aura list
 ```
 
+Use `--preview` first to inspect the [45-minute profile](docs/autonomy.md#execution-profiles) and permissions.
 To explicitly authorize pushing a feature branch and opening a draft PR,
 add `--draft`. AURA never merges. Read the [authorization and recovery
 guide](docs/autonomy.md) before granting unattended access.

@@ -11,7 +11,7 @@ for the Operator slots you intend to use.
 
 ```sh
 aura do "Handle empty parser input and add a regression test" \
-  --epic 42 --hours 4 --allow src/parser.py --allow tests/test_parser.py \
+  --epic 42 --profile standard --allow src/parser.py --allow tests/test_parser.py \
   --correct-once --draft
 ```
 
@@ -26,6 +26,37 @@ the second login. `--tokens N` can tighten the Operator threshold for
 a new objective. It cannot stop a turn already in progress. Supply an
 optional single-line `--title` for the public commit and PR. Otherwise
 the public title describes the local ID without repeating your prompt.
+
+## Execution profiles
+
+Use `--profile` in place of `--hours` for a time and task limit.
+Each continuation covers one task.
+
+| Profile | Minutes | Maximum tasks |
+| --- | ---: | ---: |
+| quick | 15 | 1 |
+| standard | 45 | 1 |
+| extended | 240 | 4 |
+
+Add `--preview` to `do` or `auto` to inspect the scope, models, estimated
+maximum role executions, verification settings and permissions without saving
+a new plan or launching workers. A single role can make many provider calls.
+Run again without `--preview` to authorize the current inputs. Profiles leave
+corrections and publication off unless explicitly requested.
+
+Add named profiles to the top level of `.aura/config.json`. Built-in names
+are reserved. Choose positive integers and at most 1,440 minutes.
+
+```json
+{"profiles": {"pair": {"minutes": 60, "max_tasks": 2, "session_tokens": 900000}}}
+```
+
+The optional `session_tokens` sets a ceiling on the requested session
+threshold. With a profile and no explicit `--session-tokens`, AURA takes
+the lower of the profile ceiling and the most recent positive session
+threshold, where present. Without either, there is no session token cap.
+Project limits and adapter checks still apply. Minutes cannot predict how
+much subscription allowance a task will consume.
 
 ## Start a local batch
 
@@ -166,13 +197,13 @@ operation that fits the evidence.
 | Failed Operator, no candidate output | `aura retry` | One Operator attempt and candidate verification |
 | Interrupted or failed verification | [`aura reverify`](guide.md#recover-an-interrupted-verification) | One verifier-only check |
 | Verified candidate awaiting review | `aura resume` | One independent review, then integration and combined verification on approval |
+| Verified candidate with changes requested | `aura correct` | One correction, verification and independent review, then integration and combined verification on approval |
 
-For `retry` and `resume`, supply the task, hours and a positive new session
-threshold. The first invocation prints a JSON preview. Inspect the paths,
+Supply the task and a profile, or hours and a positive session threshold. The first invocation prints a JSON preview. Inspect the paths,
 models, evidence, prior usage and permissions. Repeat the command with
 `--confirm` and its full `receipt` value to authorize it. The receipt binds
 the plan and current workflow state. A stale receipt cannot start another
-attempt. Both commands require scoped approvals, current issue revisions
+attempt. All three commands require scoped approvals, current issue revisions
 and a compatible autonomous policy.
 
 For example, after [renewing the failed login](guide.md#renew-a-login),
@@ -213,6 +244,47 @@ It leaves siblings untouched. Draft publication requires all other
 assignments to be integrated and still runs the normal publication gates.
 An existing verdict requires inspection, not an automatic second opinion.
 Use `auto` for broader continuation only when all eligible work is authorized.
+
+### Correct a reviewed candidate
+
+```sh
+aura correct 42 issue --profile standard
+aura correct 42 issue --profile standard --confirm DIGEST
+```
+
+AURA checks the original review and candidate against the current head.
+The Operator receives the previous patch and findings as references.
+The earlier attempt stays on the ledger. A hard one-attempt limit prevents
+correction. For new work with `--correct-once`, allow two attempts per task
+and enough epic and daily capacity before planning. AURA checks these
+limits up front and again at dispatch.
+
+### Wait for a provider limit
+
+When one identifiable role hits a quota or rate limit, the default workflow
+in an interactive terminal asks for a delay and shows the proposed new
+grant. Check the reset time with your provider. Enter the delay in minutes
+(1 to 10,080), then type `yes` to continue once. An unmetered Operator
+retry requires typing `accept unknown` instead. Enter alone stops.
+AURA has no reliable reset timestamp and sends no polling requests.
+
+For noninteractive runs and trusted adapters, inspect the warning and use
+the same delay on the preview and confirmation. For example, to wait an
+hour before reviewing the existing candidate, run
+
+```sh
+aura resume 42 issue --profile standard --wait-minutes 60
+aura resume 42 issue --profile standard --wait-minutes 60 --confirm DIGEST
+```
+
+Use `retry` for an eligible failed Operator. It still stops after candidate
+verification. AURA releases the workflow lock during the wait. Keep the
+host awake and the foreground process alive. Use Ctrl-C to cancel the
+wait. No grant is active for `aura cancel` until execution starts.
+The new deadline starts on wake. AURA checks the receipt, scope, policy,
+evidence and applicable limits again. A changed workflow or another
+provider failure stops continuation. Waiting cannot renew a project budget,
+authorize a partial patch or repair an expired login.
 
 ## Observe and stop a session
 

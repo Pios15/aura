@@ -18,7 +18,7 @@ from contracts import load_state
 from runtime import digest, image_id, local_docker, project_config, state_dir
 
 ISSUE_ACTIONS = {"preview-issues": [], "publish-issues": ["--publish"], "reconcile-issues": []}
-WORKFLOW_ACTIONS = ("retry", "resume", "plan", "approve", "dispatch", "status", "evidence", "recover", "reverify", "reconcile-pr", "review", "accept", "reject", "archive", "publish")
+WORKFLOW_ACTIONS = ("retry", "resume", "correct", "plan", "approve", "dispatch", "status", "evidence", "recover", "reverify", "reconcile-pr", "review", "accept", "reject", "archive", "publish")
 ROLE_ACTIONS = ("coordinator", "reviewer")
 ALIASES = {"run": "dispatch", "preview": "preview-issues", "create-issues": "publish-issues"}
 
@@ -81,16 +81,21 @@ def options(args, project, *, adapter=None):
             if args.model:
                 flags.extend(["--model", args.model])
         return flags
-    if action in ("auto", "do", "retry", "resume"):
+    if action in ("auto", "do", "retry", "resume", "correct"):
         if project.get("adapter"):
             api = getattr(adapter, "AUTONOMY_API", None)
             if type(api) is not int or api != workflow.AUTONOMY_API:
                 raise ValueError("This adapter has no autonomous execution contract")
             if action == "do" or args.plan is not None:
                 raise ValueError("Adapters require an existing approved epic for auto")
-        flags = ["--hours", str(args.hours), "--target", project["target"]]
-        if action in ("retry", "resume"):
+        flags = ["--profile", args.profile] if args.profile else ["--hours", str(args.hours)]
+        flags.extend(["--target", project["target"]])
+        if getattr(args, "preview", False):
+            flags.append("--preview")
+        if action in ("retry", "resume", "correct"):
             flags.append(args.task)
+            if getattr(args, "wait_minutes", None):
+                flags.extend(["--wait-minutes", str(args.wait_minutes)])
             if args.confirm is not None:
                 flags.extend(["--confirm", args.confirm])
             if getattr(args, "accept_unknown", False):
@@ -99,13 +104,11 @@ def options(args, project, *, adapter=None):
             flags.extend(["--allow", path])
         if action == "auto":
             flags.extend(["--jobs", str(args.jobs)])
-            if args.preview:
-                flags.append("--preview")
             if args.shared_review:
                 flags.append("--shared-review")
         if args.session_tokens is not None:
             flags.extend(["--session-tokens", str(args.session_tokens)])
-        if args.correct_once:
+        if args.correct_once and action != "correct":
             flags.append("--correct-once")
         if getattr(args, "draft", False):
             flags.append("--draft")
@@ -170,7 +173,7 @@ def parse(argv):
     login = subs.add_parser("login").add_mutually_exclusive_group(required=True)
     login.add_argument("--reviewer", action="store_true")
     login.add_argument("--slot", type=int)
-    for action in ("retry", "resume"):
+    for action in ("retry", "resume", "correct"):
         sub = subs.add_parser(action)
         sub.add_argument("epic", type=int)
         workflow_cli.continuation_options(sub, action)
