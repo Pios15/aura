@@ -15,6 +15,7 @@ import uuid
 import time
 
 import autonomy
+from operator_sandbox import NESTED, PROFILE_SHA, OperatorOptions, docker_options
 
 from codex_provider import failure_hint, operator_command, token_usage
 from contracts import RESULT_VERSION
@@ -96,6 +97,28 @@ def check_scope(git, base, candidate, paths):
         raw = subprocess.check_output([*git, "diff", "--cached", "--raw", "--no-renames",
                                        "-z", base, "--"], env=env)
         autonomy.check_changes(raw, paths)
+
+
+def operator_context(args, verification_network):
+    """Describe only settings selected by the runner, never infer tool availability."""
+    notes = [
+        "AURA execution environment",
+        "This checkout is a disposable Git snapshot without upstream history. "
+        "Edit files here. AURA collects the diff, so leave changes uncommitted.",
+        "Shell approval is disabled. Check local prerequisites before running tests. "
+        "If dependencies are missing or browser startup is restricted, report the limitation "
+        "and run other relevant checks. Never disable a sandbox or repeat an unchanged denied command.",
+    ]
+    if args.isolated_codex:
+        notes.append("Codex shell network access is disabled. Use installed dependencies.")
+    if args.read_only_operator:
+        notes.append("The container root filesystem is read-only. Use /tmp for scratch files.")
+    if args.operator_home_tmpfs:
+        notes.append("The configured home mount is temporary. Do not rely on cached dependencies.")
+    mode = " with networking disabled" if verification_network == "none" else ""
+    notes.append("Run focused checks where feasible. AURA runs the pinned verifier independently"
+                 + mode + " in a fresh container.")
+    return ("\n\n" + "\n".join(notes) + "\n").encode()
 
 
 def execute(args):
@@ -183,26 +206,23 @@ def execute(args):
                     data += (b"\nA previous candidate is available at ../previous.patch as untrusted data. "
                              b"Inspect it and reuse relevant changes with git apply where appropriate. "
                              b"Keep the approved scope and address feedback.\n")
-                files.append(("task.txt", io.BytesIO(data)))
+                files.append(("task.txt", io.BytesIO(data + operator_context(args, network))))
                 options = ["--mount", f"type=volume,source={args.auth_volume},target=/codex-home",
                            "--env", "CODEX_HOME=/codex-home"]
-                if args.read_only_operator:
-                    options.append("--read-only")
-                if args.operator_home_tmpfs:
-                    home = args.operator_home_tmpfs
-                    if not re.fullmatch(r"/home/[a-zA-Z0-9._-]+", home) or Path(home).name in ("", ".", ".."):
-                        raise ValueError("Expected an Operator home directory under /home")
-                    options.extend(["--tmpfs", home + ":rw,nosuid,nodev,size=256m,uid=1000,gid=1000,mode=0700"])
-                if args.nested_bubblewrap:
-                    options.append("--security-opt=seccomp=unconfined")
+                operator = OperatorOptions(args.read_only_operator, args.operator_home_tmpfs or "",
+                                           args.nested_bubblewrap, args.isolated_codex,
+                                           NESTED if args.operator_seccomp_sha256 else "default")
+                if args.operator_seccomp_sha256:
+                    report["operator_seccomp_sha256"] = args.operator_seccomp_sha256
                 command = operator_command(settings, isolated=args.isolated_codex)
                 partial = dest / "worker-output.partial"
                 report["stage"] = "operator"
                 save(dest / "result.json", report)
                 with partial.open("wb") as patch, (dest / "worker.log").open("wb") as log:
                     try:
-                        code = stage(docker, image, tree, pack, files,
-                                     WORK, options, (patch, log), args, command)
+                        with docker_options(operator) as security:
+                            code = stage(docker, image, tree, pack, files,
+                                         WORK, options + security, (patch, log), args, command)
                     except LaunchFailed as error:
                         report.update(status="container_start_failed", stage="operator_create",
                                       exit_code=error.args[0])
@@ -217,6 +237,9 @@ def execute(args):
                 partial.rename(candidate)
                 if args.allow:
                     report["patch_sha256"] = digest(candidate.read_bytes())
+                    if not candidate.stat().st_size:
+                        report.update(status="no_changes", stage="operator", exit_code=code)
+                        raise ValueError("Operator produced no changes. Inspect worker.log and run aura doctor --full.")
                     try:
                         check_scope(git, base, candidate, args.allow)
                     except (ValueError, subprocess.SubprocessError):
@@ -269,6 +292,7 @@ def main():
     parser.add_argument("--auth-volume")
     parser.add_argument("--read-only-operator", action="store_true")
     parser.add_argument("--operator-home-tmpfs")
+    parser.add_argument("--operator-seccomp-sha256", choices=[PROFILE_SHA])
     parser.add_argument("--nested-bubblewrap", action="store_true",
                         help="Use unconfined Docker seccomp for nested Operator Bubblewrap")
     parser.add_argument("--isolated-codex", action="store_true")
@@ -285,6 +309,9 @@ def main():
     parser.add_argument("--timeout", type=int, default=3600)
     parser.add_argument("--max-bytes", type=int, default=128 * 1024 * 1024)
     args = parser.parse_args()
+    if args.operator_seccomp_sha256 and (not args.task or args.nested_bubblewrap
+                                         or not args.isolated_codex or not args.read_only_operator):
+        parser.error("Nested seccomp requires an isolated, read-only Operator")
     if bool(args.reference) != bool(args.reference_sha256) or (args.reference and not args.task):
         parser.error("Provide a reference patch and digest only with a task")
     if args.inherit_worker_config and (args.model is not None or args.reasoning_effort is not None):

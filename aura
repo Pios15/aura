@@ -19,6 +19,7 @@ HELP = """AURA · run from the project root
   aura install               Prepare the locked project on this host
   aura verify                Check the locked version and helper integrity
   aura doctor [--full] [--slot 1]  Check tools, Docker and optional login readiness
+                             --full accepts --epic ID or --operator-sandbox nested-v1
   aura login --slot 1 | --reviewer  Renew one login interactively and recheck it
   aura update [VERSION]      Lock the latest main or a version tag
   aura update --local SHA    Lock a reviewed local AURA commit without fetching
@@ -26,12 +27,15 @@ HELP = """AURA · run from the project root
 
   aura do 'OBJECTIVE' --profile standard --allow FILE [--simple] [--draft]
                              Choose --profile quick|standard|extended or --hours H
+                             New plans only: --operator-sandbox nested-v1 (Linux x86-64)
   aura auto --plan FILE --hours 4 --allow FILE [--jobs 2 --shared-review]
                              Start a reviewed local plan without issues
   aura auto 42 --hours 4 [--allow FILE] [--jobs 2 --shared-review]
                              [--session-tokens N] [--correct-once] [--draft]
                              Run approved work or add --preview to inspect it
 
+  aura background auto 42 --profile standard
+                             Submit do, auto or a confirmed continuation without a terminal
   aura preview 42            Preview assignments from plan.json
   aura create-issues 42      Create the reviewed GitHub issues
   aura plan 42 --single-issue  Plan issue #42 directly as task issue
@@ -41,8 +45,8 @@ HELP = """AURA · run from the project root
   aura list [--json]         List current epics for this project
   aura status 42 [--json]    Show assignment progress
   aura evidence 42           Check integrated history and print a JSON receipt
-  aura watch 42 [--json]     Follow an active autonomous session
-  aura cancel 42             Request cancellation of the current grant
+  aura watch 42 [--json]     Follow an active wait or autonomous session
+  aura cancel 42             Cancel the current wait or grant
   aura recover 42            Reconcile interrupted tasks without launching workers
   aura retry 42 TASK --profile standard   Preview one new Operator attempt
   aura resume 42 TASK --profile standard [--draft]  Preview review and integration
@@ -70,8 +74,20 @@ def digest(data):
     return hashlib.sha256(data).hexdigest()
 
 
+def ensure_private_state(local):
+    # mkdir(parents=True) applies its mode only to the final component.
+    for directory in (local.parent, local):
+        directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+        info = directory.lstat()
+        if directory.is_symlink() or info.st_uid != os.getuid() or info.st_mode & 0o022:
+            raise ValueError(f"Unsafe AURA state directory {directory}. Check ownership and write permissions.")
+
+
 def store(path, data):
-    path.parent.mkdir(parents=True, exist_ok=True)
+    if path == LOCK:
+        path.parent.mkdir(parents=True, exist_ok=True)
+    else:
+        ensure_private_state(path.parent)
     with tempfile.NamedTemporaryFile(mode="w", dir=path.parent, delete=False) as out:
         json.dump(data, out, indent=2)
         out.write("\n")
@@ -101,6 +117,25 @@ def verified(lock):
     if actual != lock:
         raise ValueError("AURA lock integrity check failed. Restore the reviewed lockfile.")
     return files
+
+
+def background(args, local):
+    """Submit the ordinary launcher in a new Linux session without a terminal."""
+    if not args or args[0] not in ("do", "auto", "retry", "resume", "correct"):
+        raise ValueError("Choose do, auto or a confirmed continuation for background execution")
+    if len(args) < 2 or any(flag in args for flag in ("--preview", "-h", "--help")):
+        raise ValueError("Run previews and help in the foreground")
+    if args[0] in ("retry", "resume", "correct") and "--confirm" not in args:
+        raise ValueError("Preview in the foreground first, then supply --confirm DIGEST")
+    ensure_private_state(local)
+    # The detached launcher owns the lifetime of the locked helper directory.
+    # It repeats lock verification and adapter checks before running any helper.
+    with tempfile.NamedTemporaryFile(dir=local, prefix="background-", suffix=".log", delete=False) as log:
+        subprocess.Popen([sys.executable, "-IB", str(SOURCE / "aura"), *args],
+                         stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
+                         start_new_session=True)
+    print("Submitted in the background. Check aura list and the private log for startup and outcome.")
+    print(log.name)
 
 
 def main(args):
@@ -175,6 +210,8 @@ def main(args):
     if action in ("install", "verify", "update", "rollback"):
         print(f"AURA {lock['version']} verified · policy API {API} · commit {lock['commit'][:12]}")
         return
+    if action == "background":
+        return background(args[1:], local)
     with tempfile.TemporaryDirectory(prefix="aura-") as directory:
         for name, data in files.items():
             (Path(directory) / name).write_bytes(data)

@@ -26,20 +26,46 @@ ALIASES = {"run": "dispatch", "preview": "preview-issues", "create-issues": "pub
 def doctor(project, argv):
     parser = argparse.ArgumentParser(prog="aura doctor")
     parser.add_argument("--full", action="store_true")
+    source = parser.add_mutually_exclusive_group()
+    workflow_cli.sandbox_option(source)
+    source.add_argument("--epic", type=int)
     parser.add_argument("--slot", type=int, action="append")
     args = parser.parse_args(argv)
+    if (args.operator_sandbox or args.epic is not None) and not args.full:
+        parser.error("Use --full to check an Operator configuration")
     if args.slot and (not args.full or min(args.slot) < 1):
         parser.error("Use --full and positive slot numbers")
     project_config(Path.cwd())
     for name in ("git", "gh", "docker", "codex"):
         if not shutil.which(name):
             raise ValueError(f"Missing tool: {name}")
+    adapter = load_adapter(project) if args.full else None
+    operator = None
+    image_ref = project["image"]
+    if args.epic is not None:
+        if args.epic < 1:
+            parser.error("Use a positive epic number")
+        github = project["github"].lower()
+        key = f"workflow:{github}:{args.epic}"
+        state = load_state(state_dir() / digest(key.encode()) / "state.json", github, args.epic)
+        if state["target"] != project["target"]:
+            raise ValueError("Configured target differs from planned target")
+        image_ref = state["image"]
+        operator = workflow.OperatorOptions.from_flags(state.get("operator_flags", []))
+    elif adapter:
+        if args.operator_sandbox:
+            raise ValueError("Use --epic with a planned adapter workflow")
+    elif args.operator_sandbox:
+        operator = workflow.OperatorOptions.nested()
+    else:
+        operator = workflow.OperatorOptions(read_only=True, isolated_codex=True)
     docker = local_docker()
-    image = image_id(docker, project["image"])
+    image = image_id(docker, image_ref)
+    if args.epic is not None and image != image_ref:
+        raise ValueError("Pinned Operator image changed")
     print("Project configuration, host tools, rootless Docker and worker image checked.")
     if args.full:
-        load_adapter(project)
-        preflight.full(project, docker, image, list(dict.fromkeys(args.slot or [1])))
+        preflight.full(project, docker, image, list(dict.fromkeys(args.slot or [1])), operator)
 
 
 def confirm(question):
@@ -69,6 +95,8 @@ def review_options(action, root, state, task_id):
 
 def options(args, project, *, adapter=None):
     action = args.action
+    if getattr(args, "operator_sandbox", None) and project.get("adapter"):
+        raise ValueError("Custom policies must select their own Operator settings")
     if action == "list":
         monitor.list_epics(state_dir(), project["github"].lower(), args.json)
         return None
@@ -76,6 +104,8 @@ def options(args, project, *, adapter=None):
         flags = ["--single-issue"] if getattr(args, "single_issue", False) else ["--plan", args.file]
         if action == "plan":
             flags.extend(["--image", project["image"]])
+            if args.operator_sandbox:
+                flags.extend(["--operator-sandbox", args.operator_sandbox])
             if args.tokens is not None:
                 flags.extend(["--tokens", str(args.tokens)])
             if args.model:
@@ -121,6 +151,8 @@ def options(args, project, *, adapter=None):
             flags.extend(["--plan", str(args.plan), "--image", project["image"],
                           "--volume-prefix", project["volume_prefix"]])
         if action == "do" or args.plan is not None:
+            if args.operator_sandbox:
+                flags.extend(["--operator-sandbox", args.operator_sandbox])
             if args.simple:
                 flags.append("--simple")
             if args.tokens is not None:
@@ -201,6 +233,7 @@ def parse(argv):
         if name in ("preview", "create-issues", "plan"):
             sub.add_argument("file", nargs="?")
         if name == "plan":
+            workflow_cli.sandbox_option(sub)
             sub.add_argument("--single-issue", action="store_true")
             sub.add_argument("--tokens", type=int)
             sub.add_argument("--model")

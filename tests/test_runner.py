@@ -110,6 +110,36 @@ class RunnerTests(Fixture):
         self.assertIn("Pinned verification image changed", result.stderr)
         self.assertFalse(dest.exists())
 
+    def test_worker_context_distinguishes_shell_and_verification(self):
+        import json
+        from runtime import digest
+        assignment = b"Implement a focused change."
+        (self.root / "task").write_bytes(assignment)
+        self.tool("codex", '#!/bin/sh\ncat > "$HOME/prompt"\ntouch result\n')
+        result = self.worker("--isolated-codex", "--read-only-operator",
+                             "--operator-home-tmpfs", "/home/demo", "--verification-network", "none")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        prompt = (self.root / "prompt").read_text()
+        self.assertIn("shell network access is disabled", prompt)
+        self.assertIn("root filesystem is read-only", prompt)
+        self.assertIn("home mount is temporary", prompt)
+        self.assertIn("Check local prerequisites", prompt)
+        self.assertIn("Never disable a sandbox", prompt)
+        self.assertIn("independently with networking disabled", prompt)
+        self.assertNotIn("fixture-vol", prompt)
+        self.assertEqual((self.root / "out/assignment.md").read_bytes(), assignment)
+        report = json.loads((self.root / "out/result.json").read_bytes())
+        self.assertEqual(report["input_sha256"], digest(assignment))
+
+    def test_offline_verifier_does_not_imply_isolated_shell(self):
+        self.tool("codex", '#!/bin/sh\ncat > "$HOME/prompt"\ntouch result\n')
+        result = self.worker("--verification-network", "none")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        prompt = (self.root / "prompt").read_text()
+        self.assertIn("independently with networking disabled", prompt)
+        self.assertNotIn("shell network access is disabled", prompt)
+        self.assertNotIn("root filesystem is read-only", prompt)
+
     def test_exact_snapshot_and_patch(self):
         r = self.worker()
         self.assertEqual(r.returncode, 0, r.stderr)

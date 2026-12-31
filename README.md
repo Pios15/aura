@@ -51,6 +51,8 @@ Use `--preview` first to inspect the [45-minute profile](docs/autonomy.md#execut
 To explicitly authorize pushing a feature branch and opening a draft PR,
 add `--draft`. AURA never merges. Read the [authorization and recovery
 guide](docs/autonomy.md) before granting unattended access.
+Use [`aura background`](docs/autonomy.md#keep-working-after-closing-a-terminal)
+to let a job continue after you close the terminal.
 
 For an existing GitHub issue, [plan it directly](docs/guide.md#run-one-github-issue)
 with `aura plan 42 --single-issue`. If work stops, [retry or resume one task](docs/autonomy.md#retry-or-resume-one-task)

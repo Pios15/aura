@@ -100,6 +100,28 @@ class WorkflowTests(Fixture):
         self.assertEqual(state["head"], state["tasks"]["one"]["commit"])
         self.assertEqual(state["tasks"]["two"]["state"], "review")
 
+    def test_nested_retry_checks_isolation_before_second_reservation(self):
+        from test_runner import DOCKER
+        plan = self.root / "plan.json"
+        plan.write_text(json.dumps([dict(id="fixture", title="demo", scope="demo",
+                                         acceptance="demo", verification="demo")]))
+        self.flow("plan", "--plan", plan, "--image", "fixture", "--target", "main",
+                  "--operator-sandbox", "nested-v1")
+        self.tool("docker", DOCKER.replace('case "$1" in', '''case "$1" in
+    run)
+        case "$*" in
+            *"/aura-control/forbidden"*'readiness'*) echo probe >> "$HOME/events";;
+            *) exit 99;;
+        esac
+        test ! -f "$HOME/once"; exit;;
+    create) echo create >> "$HOME/events"; touch "$HOME/once"; exit 125;;
+esac
+case "$1" in'''))
+        self.flow("approve", "fixture", "--volume", "my-volume")
+        self.flow("dispatch", "--retries", "1", ok=False)
+        self.assertEqual((self.root / "events").read_text().splitlines(), ["probe", "create", "probe"])
+        self.assertEqual(len(self.status()["attempts"]), 1)
+
     def test_retry_and_completed_run_recovery(self):
         from pathlib import Path
         from test_runner import DOCKER
@@ -742,7 +764,7 @@ fi
         original = (self.bin / "fixture-review").read_text()
         self.tool("fixture-review", "#!/bin/sh\necho 'ERROR: usage limit reached'\nexit 1\n")
 
-        def wait(seconds):
+        def wait(seconds, cancellation):
             self.assertEqual(seconds, 180)
             state = self.status()
             self.assertEqual(state["grants"][-1]["outcome"], "blocked")
@@ -751,7 +773,7 @@ fi
 
         argv = ["--github", "owner/project", "--epic", "8", "auto", "--target", "main",
                 "--profile", "quick", "--session-tokens", "90"]
-        with patch.dict(os.environ, self.env, clear=True), patch("workflow.sleep", side_effect=wait) as asleep, \
+        with patch.dict(os.environ, self.env, clear=True), patch("workflow.wait_delay", side_effect=wait) as asleep, \
                 patch("sys.stdin.isatty", return_value=True), patch("sys.stdout.isatty", return_value=True), \
                 patch("sys.stderr.isatty", return_value=True), patch("builtins.input", side_effect=["3", "yes"]):
             self.assertEqual(workflow.main(argv=argv), 0)
@@ -774,7 +796,7 @@ fi
         self.tool("codex", "#!/bin/sh\ncat >/dev/null\necho 'ERROR: quota exceeded'\nexit 1\n")
         argv = ["--github", "owner/project", "--epic", "8", "auto", "--target", "main",
                 "--profile", "quick"]
-        with patch.dict(os.environ, self.env, clear=True), patch("workflow.sleep") as asleep, \
+        with patch.dict(os.environ, self.env, clear=True), patch("workflow.wait_delay") as asleep, \
                 patch("sys.stdin.isatty", return_value=True), patch("sys.stdout.isatty", return_value=True), \
                 patch("sys.stderr.isatty", return_value=True), patch("builtins.input", side_effect=["2", "yes"]):
             with self.assertRaisesRegex(SystemExit, "Publication withheld"):
@@ -785,7 +807,8 @@ fi
             plan = json.loads(self.flow(*retry))
             with self.assertRaisesRegex(SystemExit, "Retry did not yield"):
                 workflow.main(argv=[*argv[:4], *retry, "--accept-unknown", "--confirm", plan["receipt"]])
-            asleep.assert_called_once_with(120)
+            asleep.assert_called_once()
+            self.assertEqual(asleep.call_args.args[0], 120)
         state = self.status()
         self.assertEqual(len(state["attempts"]), 2)
         self.assertEqual(state["combined_usage"]["unknown_usage"], 2)
@@ -805,7 +828,7 @@ fi
         self.assertTrue(plan["acknowledge_unknown"])
         self.assertEqual(plan["session_tokens"], 90)
         argv = ["--github", "owner/project", "--epic", "8", *args, "4", "--confirm", plan["receipt"]]
-        with patch.dict(os.environ, self.env, clear=True), patch("workflow.sleep") as asleep:
+        with patch.dict(os.environ, self.env, clear=True), patch("workflow.wait_delay") as asleep:
             with self.assertRaisesRegex(SystemExit, "accept-unknown"):
                 workflow.main(argv=argv)
             argv.append("--accept-unknown")
@@ -815,7 +838,7 @@ fi
             asleep.side_effect = KeyboardInterrupt
             with self.assertRaisesRegex(SystemExit, "cancelled"):
                 workflow.main(argv=argv)
-            asleep.side_effect = lambda _: (root / plan["run"] / "worker.log").write_text("changed")
+            asleep.side_effect = lambda *_: (root / plan["run"] / "worker.log").write_text("changed")
             with self.assertRaisesRegex(SystemExit, "changed"):
                 workflow.main(argv=argv)
         self.assertEqual(len(self.status()["attempts"]), 1)

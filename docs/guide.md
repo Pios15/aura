@@ -58,6 +58,13 @@ only. Keep the same state directory for the commands in this example.
 If the project uses an adapter, review it and run `aura install` in the
 temporary state directory before exercising the new lock.
 
+The launcher creates `aura-projects` and its per-checkout directory under
+the state root with mode `0700`, including during local updates. It refuses
+symlinks, foreign ownership and group or other write access for background
+logs and new private metadata. If a previous launcher created an unsafe
+directory, inspect the reported path, ownership and contents before restoring
+private permissions. AURA leaves existing permissions unchanged.
+
 For epic 42, prepare plan.json and run each step when approved.
 
 ```sh
@@ -95,12 +102,22 @@ volume locks as dispatch. Busy slots fail the check. Diagnostics from
 login commands stay private.
 
 Each slot probe uses the pinned local image with networking disabled and
-the existing login volume mounted read-only. It runs no assignment and
-requests no model inference. A local login can still be expired. The
-probe cannot establish account quota, model access, nested sandbox support,
-verifier success or GitHub write permissions. A full check returns nonzero
-if any selected slot or the Reviewer fails. Inspect the reported slot
-before replacing a login or changing models.
+the existing login volume mounted read-only. Once a slot passes, a separate
+offline container runs `codex sandbox -- true` and a sandboxed scratch write.
+It has an empty temporary Codex home, no login volume and no project mount.
+Neither check runs an assignment or requests model inference.
+
+A failed shell probe makes `doctor --full` exit nonzero. Inspect the host and
+image configuration before dispatch. Renewing a login cannot fix a namespace
+denial. Keep Docker's default filter unless the owner explicitly approves the
+[filtered nested Operator profile](sandbox.md). Use `--full --epic ID` to
+check a planned workflow's pinned Operator settings, including adapters.
+The nested profile repeats the offline shell check before reserving work.
+Run the default check explicitly before authorizing work.
+
+A local login can still be expired. The probe cannot establish account
+quota, model access, verifier success or GitHub write permissions. A full
+check also returns nonzero if any selected slot or the Reviewer fails.
 
 ## Run one GitHub issue
 
@@ -544,10 +561,11 @@ and `--confirm`.
 
 Treat state and task dictionaries as read-only. Raise `ValueError` on refusal.
 Default hooks preserve the standard workflow. Operator options include a
-read-only image, home tmpfs, isolated Codex configuration and an explicit
-`nested_bubblewrap` switch. That switch removes Docker's seccomp filter for
-the Operator and increases kernel exposure. Use it only where nested
-Bubblewrap requires it. Verification retains Docker's default filter.
+read-only image, home tmpfs and isolated Codex configuration. Use
+[the filtered profile](sandbox.md) for approved nested sandbox execution.
+The legacy `nested_bubblewrap` switch removes Docker's seccomp filter for
+the Operator and cannot be combined with the filtered profile. Verification
+retains Docker's default filter.
 
 ### Adapter autonomy API 1
 
@@ -683,6 +701,12 @@ recorded archive before the original epic ID can be reused.
 ## Verification
 
 Run `python3 -B -m unittest discover -s tests -v` for offline regression tests.
+To test the actual Codex CLI in a local image before a release, run
+`python3 -B tests/smoke_workers.py --image LOCAL_IMAGE --sandbox-only`.
+This runs the offline shell probe directly, without the simulated Operator,
+login volumes, project files or inference. A namespace denial is a failed
+readiness check even when the CLI accepts the command.
+
 To exercise Python, Java and JavaScript fixtures through real worker and
 verifier containers, run `python3 -B tests/smoke_workers.py --image LOCAL_IMAGE`.
 The image must provide the three toolchains. Use `--node-binary PATH` to include

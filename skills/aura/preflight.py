@@ -1,10 +1,12 @@
 """Non-billable checks for a local Operator slot and host Reviewer."""
 import os
 import re
+import shlex
 import subprocess
 import tempfile
 import uuid
 
+from operator_sandbox import NESTED, OperatorOptions, docker_options
 from runtime import bounded, claims, image_id, local_docker, output
 
 REVIEW_FLAGS = ("--json", "--ephemeral", "--ignore-user-config", "--ignore-rules",
@@ -61,7 +63,55 @@ def check_slot(docker, image, volume):
             subprocess.run([*docker, "rm", "-f", name], stdout=discard, stderr=discard, timeout=15)
 
 
-def full(project, docker, image, slots):
+def check_sandbox(docker, image, operator=OperatorOptions(read_only=True, isolated_codex=True)):
+    """Exercise the Operator filter without any credential or project mount."""
+    if operator.nested_bubblewrap:
+        raise ValueError("Cannot attest a legacy unconfined adapter with the filtered probe")
+    with docker_options(operator) as security:
+        _probe_shell(docker, image, security, operator)
+
+
+def _probe_shell(docker, image, security, operator):
+    """Start a local Codex shell with no project, login mount or network."""
+    name = "aura-sandbox-" + uuid.uuid4().hex
+    settings = ' -c sandbox_workspace_write.network_access=false' if operator.isolated_codex else ''
+    controls = []
+    setup = ""
+    command = "touch readiness"
+    if operator.sandbox == NESTED:
+        # A writable outer control prevents a read-only container from giving a false pass.
+        controls = ["--tmpfs", "/aura-control:rw,noexec,nosuid,nodev,size=1m,uid=1000,gid=1000,mode=0700"]
+        setup = "echo outer > /aura-control/check; outer=$(readlink /proc/self/ns/net); "
+        inner = ('net=$(readlink /proc/self/ns/net); test -n "$net"; test "$net" != "$1"; '
+                 'test "$(cat /aura-control/check)" = outer; '
+                 'if touch /aura-control/forbidden; then exit 1; fi; touch readiness')
+        command = 'sh -eu -c ' + shlex.quote(inner) + ' probe "$outer"'
+    script = ("grep -Eq '^Seccomp:[[:space:]]+2$' /proc/self/status; "
+              "grep -Eq '^NoNewPrivs:[[:space:]]+1$' /proc/self/status; "
+              "grep -Eq '^CapEff:[[:space:]]+0+$' /proc/self/status; "
+              "mkdir -m 700 /tmp/home /tmp/work; cd /tmp/work; codex sandbox -- true; " + setup +
+              """codex sandbox -c 'sandbox_mode="workspace-write"'""" + settings +
+              " -- " + command + "; test -f readiness")
+    cmd = [*docker, "run", "--rm", "--name", name, "--pull=never", "--log-driver=none",
+           "--network=none", *security, *controls, "--cap-drop=ALL", "--security-opt=no-new-privileges",
+           "--user", "1000:1000", "--pids-limit=512", "--memory=4g", "--cpus=2",
+           "--tmpfs", "/tmp:rw,exec,nosuid,nodev,size=2g,mode=1777", "--workdir", "/tmp",
+           "--tmpfs", "/codex-home:rw,exec,nosuid,nodev,size=64m,uid=1000,gid=1000,mode=0700",
+           "--env", "HOME=/tmp/home", "--env", "CODEX_HOME=/codex-home", "--env", "TMPDIR=/tmp",
+           "--entrypoint", "timeout", image, "-k", "2", "20", "sh", "-eu", "-c",
+           script]
+    with open(os.devnull, "wb") as discard, tempfile.TemporaryFile() as diagnostics:
+        try:
+            if bounded(cmd, subprocess.DEVNULL, discard, diagnostics, 30, 262144):
+                diagnostics.seek(0)
+                if re.search(rb"\bno permissions to create (?:a )?new namespace\b", diagnostics.read(), re.I):
+                    raise ValueError("Nested namespace creation denied by the host or container policy")
+                raise ValueError("Check Codex sandbox support, nested namespaces and container policy")
+        finally:
+            subprocess.run([*docker, "rm", "-f", name], stdout=discard, stderr=discard, timeout=15)
+
+
+def full(project, docker, image, slots, operator):
     target = "refs/heads/" + project["target"]
     try:
         output("git", "check-ref-format", target)
@@ -72,6 +122,7 @@ def full(project, docker, image, slots):
         raise ValueError("Expected a committed verifier file")
     print("Found verifier on local target", target)
     failures = []
+    slot_ready = False
     for slot in [None, *slots]:
         label = "Host Reviewer" if slot is None else f"Operator slot {slot}"
         try:
@@ -79,6 +130,7 @@ def full(project, docker, image, slots):
                 check_reviewer()
             else:
                 check_slot(docker, image, project["volume_prefix"] + str(slot))
+                slot_ready = True
             print(label, "CLI and local login detected")
         except (ValueError, OSError, subprocess.SubprocessError) as error:
             renewal = ""
@@ -86,7 +138,15 @@ def full(project, docker, image, slots):
                 option = "--reviewer" if slot is None else f"--slot {slot}"
                 renewal = f". Renew with aura login {option}"
             failures.append(f"{label} failed. {error}{renewal}")
-    print("Unverified: credential expiry, model access, quota, nested sandbox and remote writes.")
+    if slot_ready:
+        try:
+            if operator is None:
+                raise ValueError("Use --epic with a planned adapter workflow to check its pinned Operator")
+            check_sandbox(docker, image, operator)
+            print(f"Operator sandbox {operator.sandbox} passed shell startup and scratch write")
+        except (ValueError, OSError, subprocess.SubprocessError) as error:
+            failures.append(f"Operator shell sandbox failed. {error}. Resolve this before dispatch.")
+    print("Unverified: credential expiry, model access, quota, live provider configuration and remote writes.")
     if failures:
         raise ValueError("\n".join(failures))
 

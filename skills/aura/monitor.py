@@ -6,7 +6,8 @@ import time
 
 import autonomy
 from contracts import ambiguous_retry, interrupted_verification
-from usage import combined_usage, operator_result, reviewer_usage, session_usage, summarize, usage_summary
+from runtime import digest
+from usage import cached_display, combined_usage, operator_result, reviewer_usage, session_usage, summarize, usage_summary
 
 HINTS = {
     "authentication": "check login",
@@ -46,12 +47,21 @@ def next_action(task, active, waiting):
 
 def attempt_reports(root, runs):
     for name in runs:
-        yield operator_result(root / name / "result.json")
+        run = root / name
+        report = operator_result(run / "result.json")
+        # Early scoped runs sent even an empty patch to git apply.
+        if (report.get("status") == "scope_blocked" and report.get("stage") == "scope"
+                and report.get("patch_sha256") == digest(b"")):
+            patch = run / "changes.patch"
+            if not patch.is_symlink() and patch.is_file() and patch.stat().st_size == 0:
+                report = dict(report, status="no_changes")
+        yield report
 
 
 def snapshot(root, state, now=None, *, volume_prefix=None):
     now = now or datetime.now(timezone.utc)
     grant = (state.get("grants") or [{}])[-1]
+    wait = autonomy.waiting(root, state)
     active = autonomy.active(root, grant)
     session = None
     if grant:
@@ -59,6 +69,8 @@ def snapshot(root, state, now=None, *, volume_prefix=None):
         session = dict(id=grant["id"], status="running" if active else status,
                        started=grant["started"], draft=grant["draft"], jobs=grant.get("jobs", 1),
                        shared_review=grant.get("shared_review", False))
+        if "operator_sandbox" in grant:
+            session["operator_sandbox"] = grant["operator_sandbox"]
         if "profile" in grant:
             session["profile"] = grant["profile"]
         if "role_limits" in grant:
@@ -97,6 +109,8 @@ def snapshot(root, state, now=None, *, volume_prefix=None):
                 telemetry = "unavailable"
             item["telemetry"] = telemetry
             item["last_result"] = result.get("status", "unavailable")
+            if task["state"] == "failed" and item["last_result"] == "no_changes":
+                item["next_action"] = "inspect_empty_patch"
             if (task["state"] in ("failed", "interrupted") and "recheck" not in task
                     and (interrupted_verification(result) or result.get("status") == "verification_failed")):
                 item["next_action"] = "inspect_then_reverify"
@@ -135,13 +149,16 @@ def snapshot(root, state, now=None, *, volume_prefix=None):
                 del item["continuation"]
                 if item["verdict"] == "changes_requested":
                     item["next_action"] = "task_attempt_limit_reached"
+        if wait and wait["task"] == key:
+            item.pop("continuation", None)
+            item["next_action"] = "wait"
         item["stage"] = stage
         tasks[key] = item
     pub = state.get("publication", {})
     operators = usage_summary(state.get("attempts", []))
     reviewers = reviewer_usage(state)
     return dict(schema=1, reservation_pending=(root / "reservation.json").exists(), github=state["github"], epic=state["epic"], head=state["head"],
-                target=state["target"], session=session, active=active, tasks=tasks,
+                target=state["target"], session=session, active=active, wait=wait, tasks=tasks,
                 verification_network=state.get("verification_network", "default"),
                 publication=pub.get("url"), publication_pending=bool(pub and not pub.get("url")),
                 usage=operators, reviewer_usage=reviewers, combined_usage=combined_usage(state, operators, reviewers),
@@ -160,11 +177,16 @@ def render(data):
         lines.append("Verification network disabled")
     if data["reservation_pending"]:
         lines.append("Reservation pending. If interrupted, run aura recover before dispatch.")
+    if data.get("wait"):
+        wait = data["wait"]
+        lines.append(f"Waiting to {wait['action']} {wait['task']} at {wait['wake']} · aura cancel {data['epic']}")
     session = data["session"]
     if session:
         left = session.get("remaining_seconds")
         remaining = f" · {left}s remaining" if left is not None else ""
         lines.append(f"Autonomy {session['status']}{remaining} · up to {session['jobs']} concurrent")
+        if "operator_sandbox" in session:
+            lines.append("Operator sandbox " + session["operator_sandbox"]["name"])
         if "profile" in session:
             lines.append(f"Profile {session['profile']['name']} · {session['profile']['minutes']} minutes")
         if "usage" in session:
@@ -214,10 +236,12 @@ def render(data):
         lines.append("  ".join(parts))
         if task.get("continuation"):
             lines.append(f"  Preview with aura {task['continuation']} {data['epic']} {key} --profile standard")
+        if task["next_action"] == "inspect_empty_patch":
+            lines.append("  Operator produced no changes. Inspect worker.log and run aura doctor --full.")
         if task["next_action"] == "inspect_then_reverify":
             lines.append(f"  After inspection run aura reverify {data['epic']} {key}")
     usage = data["usage"]
-    lines.append(f"Operators {token_display(usage)} tokens · {usage['cached_input_tokens']:,} cached input"
+    lines.append(f"Operators {token_display(usage)} tokens · {cached_display(usage)} cached input"
                  f" · {usage['unknown_usage']} unmetered · {usage['estimated_cents']} estimated cents")
     if data["token_threshold"]:
         remaining = max(0, data["token_threshold"] - usage["tokens"])
@@ -225,7 +249,7 @@ def render(data):
                      else f"{remaining:,} remaining before next wave check")
     reviews = data["reviewer_usage"]
     if reviews["sessions"]:
-        lines.append(f"Reviewers {token_display(reviews)} tokens · {reviews['cached_input_tokens']:,} cached input"
+        lines.append(f"Reviewers {token_display(reviews)} tokens · {cached_display(reviews)} cached input"
                      f" · {reviews['sessions']} sessions · {reviews['unknown_usage']} unmetered")
     total = data["combined_usage"]
     lines.append(f"All grants · {token_display(total)} tokens · {total['unknown_usage']} unmetered")
@@ -249,14 +273,13 @@ def display(root, *, watch=False, interval=2, machine=False, volume_prefix=None)
         if line != previous:
             print(line, flush=True)
             previous = line
-        if not watch or not data["active"]:
+        if not watch or not (data["active"] or data["wait"]):
             return
         time.sleep(interval)
 
 
 def list_epics(directory, github, machine=False):
     """Discover only live project directories, excluding archives and raw evidence."""
-    from runtime import digest
     epics = []
     for path in directory.glob("*/state.json"):
         if len(path.parent.name) != 64 or path.parent.is_symlink() or path.is_symlink():
@@ -271,7 +294,8 @@ def list_epics(directory, github, machine=False):
             tasks = list(state["tasks"].values())
             grants = state.get("grants") or [{}]
             epics.append(dict(epic=state["epic"], created=state["created"], target=state["target"],
-                              active=autonomy.active(path.parent, grants[-1]), tasks=len(tasks),
+                              active=autonomy.active(path.parent, grants[-1]),
+                              waiting=bool(autonomy.waiting(path.parent, state)), tasks=len(tasks),
                               integrated=sum(t["state"] == "integrated" for t in tasks),
                               publication=state.get("publication", {}).get("url")))
         except (FileNotFoundError, ValueError, KeyError, TypeError):
@@ -284,6 +308,6 @@ def list_epics(directory, github, machine=False):
         print("No current epics for", github)
     else:
         for item in epics:
-            activity = "running" if item["active"] else "idle"
+            activity = "running" if item["active"] else "waiting" if item["waiting"] else "idle"
             print(f"{item['epic']}  {activity}  {item['integrated']}/{item['tasks']} integrated"
                   f"  {item['target']}  {item['publication'] or ''}".rstrip())

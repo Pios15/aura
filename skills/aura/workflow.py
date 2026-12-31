@@ -2,7 +2,7 @@
 import argparse
 from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
-from dataclasses import asdict, dataclass
+from dataclasses import asdict
 from datetime import datetime, timedelta, timezone
 import json
 import os
@@ -12,7 +12,6 @@ import subprocess
 import sys
 import tempfile
 import time
-from time import sleep
 import uuid
 
 import autonomy
@@ -21,6 +20,8 @@ import continuation
 import ledger
 import local_plan
 import profiles
+import preflight
+from operator_sandbox import NESTED, PROFILE_SHA, OperatorOptions
 import publication
 import reviews
 import scheduler
@@ -28,7 +29,7 @@ import workflow_cli
 from contracts import (AttemptResult, Decision, STATE_VERSION, ambiguous_retry,
                        interrupted_verification, load_state, read_result)
 from issues import github, requests
-from usage import check_session_budget, combined_usage, reviewer_usage, usage_summary
+from usage import cached_display, check_session_budget, combined_usage, reviewer_usage, usage_summary
 from runtime import LIMIT_DEFAULTS, DISPATCH_DEFAULTS, project_config, role_settings, worker_flags
 from runtime import claims, digest, file_digest, image_id, local_docker, output, save, state_dir
 
@@ -52,26 +53,6 @@ def issue_revision(repo, number, title, body):
 def git(repo, *args, **kwargs):
     return subprocess.check_output(["git", "-c", "core.hooksPath=/dev/null", "-C", str(repo),
                                     *args], **kwargs)
-
-
-@dataclass(frozen=True)
-class OperatorOptions:
-    read_only: bool = False
-    home_tmpfs: str = ""
-    nested_bubblewrap: bool = False
-    isolated_codex: bool = False
-
-    def flags(self):
-        flags = []
-        if self.read_only:
-            flags.append("--read-only-operator")
-        if self.home_tmpfs:
-            flags.extend(["--operator-home-tmpfs", self.home_tmpfs])
-        if self.nested_bubblewrap:
-            flags.append("--nested-bubblewrap")
-        if self.isolated_codex:
-            flags.append("--isolated-codex")
-        return flags
 
 
 class Policy:
@@ -104,7 +85,26 @@ DEFAULT = Policy()
 AUTONOMY_API = 1
 
 
+def operator_settings(policy, sandbox=None):
+    if sandbox:
+        if sandbox != NESTED or policy is not DEFAULT:
+            raise ValueError("Custom policies must select their own Operator settings")
+        return OperatorOptions.nested()
+    return policy.configure_operator()
+
+
+def compatible_operator(state, policy):
+    flags = state.get("operator_flags", [])
+    if "--operator-seccomp-sha256" in flags:
+        if state.get("schema_version") != STATE_VERSION or "limits" not in state:
+            return False  # Historical approvals may omit the Operator flags.
+        if policy is DEFAULT:
+            return flags == OperatorOptions.nested().flags()
+    return flags == policy.configure_operator().flags()
+
+
 def initialize(args, root, policy=DEFAULT, *, local=None):
+    operator = operator_settings(policy, getattr(args, "operator_sandbox", None))
     single = getattr(args, "single_issue", False)
     if single:
         if policy is DEFAULT:
@@ -168,7 +168,7 @@ def initialize(args, root, policy=DEFAULT, *, local=None):
              base=base, head=base, image=image, worker=worker, reviewer=config["reviewer"],
              verification_network=config["verification"]["network"],
              simple_operator=config["simple_operator"], dispatch=config["dispatch"],
-             policy=policy.name, limits=config["limits"], operator_flags=policy.configure_operator().flags(),
+             policy=policy.name, limits=config["limits"], operator_flags=operator.flags(),
              tasks=records, created=now(), plan_approver=os.getuid())
         if single:
             state["single_issue"] = True
@@ -246,7 +246,7 @@ def runner(root, state, base, *args, task=None):
 def show_usage(state):
     usage = usage_summary(state.get("attempts", []))
     limit = state.get("limits", {}).get("tokens_per_epic", 0)
-    print(f"Operators: {usage['tokens']:,} tokens ({usage['cached_input_tokens']:,} cached input) across {usage['attempts']} attempts"
+    print(f"Operators: {usage['tokens']:,} tokens ({cached_display(usage)} cached input) across {usage['attempts']} attempts"
           f" · {usage['unknown_usage']} unmetered", flush=True)
     if limit and usage["unknown_usage"]:
         print(f"Epic threshold {limit:,} · further waves blocked by missing usage", flush=True)
@@ -293,6 +293,8 @@ def approve_task(root, state, task, args, policy):
             raise ValueError("Reuse requires a completed candidate on the current base")
         task["reuse"] = dict(run=run, sha256=previous["patch_sha256"], base=state["head"])
     worker = task.get("worker", state.get("worker"))
+    if "--operator-seccomp-sha256" in state.get("operator_flags", []) and not getattr(args, "preview", False):
+        print(f"Operator sandbox {NESTED} · SHA-256 {PROFILE_SHA}")
     if worker and not getattr(args, "preview", False):
         print(f"Operator {worker['model']} ({worker['reasoning_effort']})")
     if task["runs"]:
@@ -452,6 +454,9 @@ def dispatch(root, state, jobs, retries, save_state, lease, policy=DEFAULT, *, o
         work = []
         if attempt:
             show_usage(state)
+        if queue and "--operator-seccomp-sha256" in state.get("operator_flags", []):
+            # A failed sandbox check must not spend an attempt or mount a login.
+            preflight.check_sandbox(local_docker(), state["image"], OperatorOptions.from_flags(state["operator_flags"]))
         reservations = reserve_wave(root, state, queue, policy, durable=True, grant=grant)
         for (key, task), reservation in zip(queue, reservations):
             task["state"] = "running"
@@ -642,7 +647,7 @@ def apply_tree(root, parent, patch):
 def verify_combined(root, state, head, directory):
     raw = (root / directory / "result.json").read_bytes()
     combined = read_result(raw)
-    if (combined.get("status") != "passed" or combined.get("base") != head
+    if ("operator_seccomp_sha256" in combined or combined.get("status") != "passed" or combined.get("base") != head
             or combined.get("image") != state["image"] or combined.get("policy_base") != state["base"]
             or combined.get("verification_network", "default") != state.get("verification_network", "default")
             or combined.get("input_sha256") != digest(b"") or combined.get("patch_sha256") != digest(b"")):
@@ -756,8 +761,11 @@ def validate_integration(root, state, policy, *, complete=True):
             prerequisite = tasks[dep]
             if prerequisite["state"] != "integrated" or positions[prerequisite["commit"]] > base:
                 raise ValueError("Candidate base omits a required integration")
-    return dict(schema=1, base=head, head=state["head"], integrations=history,
-                verification_network=state.get("verification_network", "default"))
+    receipt = dict(schema=1, base=head, head=state["head"], integrations=history,
+                   verification_network=state.get("verification_network", "default"))
+    if "--operator-seccomp-sha256" in state.get("operator_flags", []):
+        receipt["operator_sandbox"] = dict(name=NESTED, sha256=PROFILE_SHA)
+    return receipt
 
 
 def autonomous(root, state, args, policy, persist, lease, until, session, inspect_only=False):
@@ -793,6 +801,8 @@ def autonomous(root, state, args, policy, persist, lease, until, session, inspec
                  paths=paths, draft=args.draft, correct_once=args.correct_once, base=state["base"], head=state["head"],
                  approvals={key: t["approval"] for key, t in tasks.items() if "approval" in t})
     grant["role_limits"] = counts
+    if "--operator-seccomp-sha256" in state["operator_flags"]:
+        grant["operator_sandbox"] = dict(name=NESTED, sha256=PROFILE_SHA)
     if args.profile:
         grant["profile"] = args.profile_limits
     if args.action in ("retry", "resume", "correct"):
@@ -843,6 +853,7 @@ def autonomous(root, state, args, policy, persist, lease, until, session, inspec
         print(json.dumps(plan, indent=2))
         return 0
     with autonomy.session_lease(root, session):
+        autonomy.checkpoint(root, grant)
         state.setdefault("grants", []).append(grant)
         persist()
         outcome = "interrupted"
@@ -997,6 +1008,8 @@ def execute_grant(root, state, args, policy, persist, lease, until, grant):
                 if task["state"] == "failed":
                     report = root / task["runs"][-1] / "result.json"
                     result = read_result(report.read_bytes()) if report.exists() else {}
+                    if result.get("status") == "no_changes":
+                        raise ValueError("Operator produced no changes. Inspect worker.log and run aura doctor --full.")
                     if result.get("status") == "scope_blocked":
                         raise ValueError("Candidate outside authorized scope")
                     if result.get("provider_hint") == "authentication":
@@ -1032,8 +1045,8 @@ def execute_grant(root, state, args, policy, persist, lease, until, grant):
 def main(policy=DEFAULT, argv=None):
     args = workflow_cli.parse(argv)
     if getattr(args, "wait_minutes", None) and args.confirm is not None:
-        run_once(policy, args, inspect_only=True)
-        return delayed_run(policy, args)
+        plan = run_once(policy, args, inspect_only=True)
+        return delayed_run(policy, args, plan)
     try:
         return run_once(policy, args)
     except SystemExit as error:
@@ -1069,22 +1082,49 @@ def main(policy=DEFAULT, argv=None):
             raise error from None
         follow.confirm = plan["receipt"]
         follow.accept_unknown = plan["acknowledge_unknown"]
-    return delayed_run(policy, follow)
+    return delayed_run(policy, follow, plan)
 
 
-def delayed_run(policy, args):
+def wait_delay(seconds, cancellation):
+    until = time.monotonic() + seconds
+    while not cancellation.exists():
+        remaining = until - time.monotonic()
+        if remaining <= 0:
+            return
+        time.sleep(min(1, remaining))
+
+
+def delayed_run(policy, args, plan):
+    key = f"workflow:{args.github}:{args.epic}"
+    root = state_dir() / digest(key.encode())
+    session = uuid.uuid4().hex
     wake = datetime.now(timezone.utc) + timedelta(minutes=args.wait_minutes)
-    print(f"Waiting {args.wait_minutes} minutes in the foreground until {wake:%Y-%m-%d %H:%M:%S UTC}. "
-          "Ctrl-C cancels. "
-          "The new execution deadline starts after the wait.", flush=True)
+    info = dict(id=session, previous=plan["failed_session"], task=args.task,
+                action=args.action, wake=wake.isoformat())
+    cancellation = autonomy.cancel_path(root, session)
     try:
-        sleep(args.wait_minutes * 60)
-    except KeyboardInterrupt:
-        raise SystemExit("Wait cancelled. No continuation started.") from None
-    return run_once(policy, args)
+        # Keep the timer visible through revalidation. Use the same cancellation
+        # identity for execution so a request at wake-up cannot be lost.
+        with claims("wait:" + key), autonomy.session_lease(root, "wait-" + session):
+            save(root / "wait.json", info)
+            try:
+                print(f"Waiting until {wake:%Y-%m-%d %H:%M:%S UTC}. "
+                      f"Ctrl-C or aura cancel {args.epic} cancels the wait. "
+                      "The new execution deadline starts after the wait.", flush=True)
+                try:
+                    wait_delay(args.wait_minutes * 60, cancellation)
+                except KeyboardInterrupt:
+                    raise SystemExit("Wait cancelled. No continuation started.") from None
+                if cancellation.exists():
+                    raise SystemExit("Wait cancelled. No continuation started.")
+                return run_once(policy, args, wait_session=session)
+            finally:
+                (root / "wait.json").unlink(missing_ok=True)
+    except (OSError, ValueError) as error:
+        raise SystemExit(f"Continuation failed: {error}") from None
 
 
-def run_once(policy, args, *, inspect_only=False):
+def run_once(policy, args, *, inspect_only=False, wait_session=None):
     key = f"workflow:{args.github}:{args.epic}"
     try:
         root = state_dir() / digest(key.encode())
@@ -1107,7 +1147,7 @@ def run_once(policy, args, *, inspect_only=False):
                     raise ValueError("Custom autonomy requires an existing epic and a named project policy")
                 if args.profile:
                     profiles.resolve(args, project_config(Path.cwd()))
-                session = uuid.uuid4().hex
+                session = wait_session or uuid.uuid4().hex
                 with autonomy.deadline(args.hours, autonomy.cancel_path(root, session)) as until:
                     if args.action == "do" or args.plan is not None:
                         local = local_plan.build(args)
@@ -1119,14 +1159,14 @@ def run_once(policy, args, *, inspect_only=False):
                         print(f"Local epic {args.epic} · aura watch {args.epic}", flush=True)
                     state = load_state(path, args.github, args.epic)
                     if (state.get("policy") != policy.name
-                            or state.get("operator_flags") != policy.configure_operator().flags()
+                            or not compatible_operator(state, policy)
                             or (policy is not DEFAULT and state.get("local_objective"))):
                         raise ValueError("Incompatible autonomous plan")
                     return autonomous(root, state, args, policy, lambda: save(path, state), lease, until, session, inspect_only)
             state = load_state(path, args.github, args.epic)
             if args.action not in ("status", "archive") and (
                     state.get("policy", "default") != policy.name or
-                    state.get("operator_flags", []) != policy.configure_operator().flags()):
+                    not compatible_operator(state, policy)):
                 raise ValueError("Workflow policy changed. Archive and replan.")
             def persist():
                 save(path, state)

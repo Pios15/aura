@@ -112,7 +112,7 @@ aura auto 43 --hours 4 --allow src/parser.py --allow tests/test_parser.py
 Approve the tasks first with the guided workflow. The new grant covers the
 whole epic, including previously integrated changes if publishing. Each
 invocation has its own duration (positive, at most 24 hours), exact allowed
-files and optional actions. It runs in the foreground until work is done,
+files and optional actions. By default it runs in the foreground until work is done,
 blocked or expired. Keep the host awake and the process running. Use
 `aura status 43` in another terminal for stages, attempts, verdicts and
 blockers. Use Ctrl-C to interrupt. Inspect state and remote effects before
@@ -165,6 +165,38 @@ against the new session's correction limit.
   limits local orchestration. Cleanup can take longer. A remote action
   already sent can finish after cancellation. Status reports durable Reviewer usage separately.
   Operator thresholds exclude Reviewer sessions. No automatic account or model fallback.
+
+## Keep working after closing a terminal
+
+For an already approved epic, check the permissions first and then submit
+the same work in a separate Linux session.
+
+```sh
+aura auto 43 --profile standard --preview
+aura background auto 43 --profile standard
+aura list
+aura watch 43
+```
+
+The launcher also accepts `background do` and confirmed `retry`, `resume`
+and `correct` commands. Keep previews in the foreground. An explicit epic ID
+makes a new objective easier to find. Background jobs have no interactive
+input. They use the invoking user's environment and the same locked engine,
+adapter and approval checks. They cannot answer a quota prompt or authorize
+a retry for you. For an eligible provider limit, preview a timed continuation
+and submit the confirmed command with `aura background`.
+
+Submission only confirms that the launcher started. It prints a unique
+private log path for startup errors and subsequent output. Check that the
+epic appears in `aura list` before relying on `watch`. Inspect the log if
+there is no new session. Keep the log private and remove it when no longer
+needed. It can contain findings and paths.
+
+Keep the machine awake and the user session available. Closing the terminal
+does not send a hangup to the new session. Logging out, a host policy that
+stops descendant processes, a shutdown or a reboot can still end the job.
+There is no automatic restart or grant extension. Inspect `status` and use
+`recover` after an interruption.
 
 ## Limit provider calls by reported usage
 
@@ -260,6 +292,19 @@ independently. Remaining tokens cannot resolve either. A blocked review
 stays blocked across upgrades. Neither `correct` nor `--correct-once`
 overrides it.
 
+### Diagnose an empty patch
+
+If an Operator exits successfully without producing a diff for a scoped
+assignment, AURA records `no_changes` and stops before verification, review
+or publication. The attempt and reported usage still count. Inspect the
+private worker log and run [the full readiness check](guide.md#check-local-readiness)
+before considering further work. An empty patch alone cannot establish
+the cause or authorize another attempt.
+
+For older `scope_blocked` results at the scope stage, `aura status` shows
+`no_changes` when the saved digest matches an empty patch and the file is
+still empty. The original manifest and workflow state remain unchanged.
+
 ### Correct a reviewed candidate
 
 ```sh
@@ -282,6 +327,9 @@ grant. Check the reset time with your provider. Enter the delay in minutes
 (1 to 10,080), then type `yes` to continue once. An unmetered Operator
 retry requires typing `accept unknown` instead. Enter alone stops.
 AURA has no reliable reset timestamp and sends no polling requests.
+This timer covers only provider calls managed by the running AURA workflow.
+It cannot resume a separate Codex conversation, a reviewer launched outside
+AURA or a host permission check.
 
 For noninteractive runs and trusted adapters, inspect the warning and use
 the same delay on the preview and confirmation. For example, to wait an
@@ -294,8 +342,12 @@ aura resume 42 issue --profile standard --wait-minutes 60 --confirm DIGEST
 
 Use `retry` for an eligible failed Operator. It still stops after candidate
 verification. AURA releases the workflow lock during the wait. Keep the
-host awake and the foreground process alive. Use Ctrl-C to cancel the
-wait. No grant is active for `aura cancel` until execution starts.
+host awake and the launcher running. Use `aura cancel EPIC` to stop a
+live wait from another terminal, or Ctrl-C in the foreground. The timer
+holds no execution grant. `aura status EPIC --json` reports a separate
+`wait` object with the task, action, ID and estimated UTC wake time.
+`watch` follows the transition into execution. A stale timer file is
+ignored after a crash.
 The new deadline starts on wake. AURA checks the receipt, scope, policy,
 evidence and applicable limits again. A changed workflow or another
 provider failure stops continuation. Waiting cannot renew a project budget,
@@ -336,6 +388,11 @@ including a valid zero.
 Each task's `operator_usage` counts all attempts. `repeat_usage` is the
 subset after the first attempt, including corrections. Both include
 cached input in reported tokens and count unmetered attempts separately.
+For metered calls, `cached_input_tokens` is null (shown as unknown) if
+any turn lacks a reliable cache count. An explicit zero remains zero.
+With zero input the cached subset is also zero. Cache uncertainty alone
+doesn't affect limits on total input plus output. Older releases sometimes
+recorded missing counts as zero. AURA preserves those recorded values.
 A shared Reviewer session counts once at epic level. These figures cannot
 establish the fraction of a provider allowance consumed.
 
@@ -347,12 +404,12 @@ model and allowance with the provider. A failed review retains its
 verified patch. Resume with a new grant to retry the review without
 repeating the Operator.
 
-Watch follows an autonomous session until its local lease ends. Add
+Watch follows a live wait or autonomous session until its local lease ends. Add
 `--json` for one JSON object per changed snapshot. Stopping the observer
 does not interrupt work. The displayed countdown uses the host clock.
 The execution deadline uses monotonic time.
 
-Cancel requests termination of the current authorization only. It never
+Cancel targets the current execution or pending wait for that epic. It never
 signals a PID from state. Allow time for child and container cleanup.
 A remote request already sent can still complete. Inspect the remote
 before retrying a publication with an uncertain result.
@@ -366,9 +423,8 @@ duration and scope to continue eligible work after recovery.
 A runner inherits the epic lock and can finish after its coordinator exits.
 A terminal or host session can also terminate both processes. A Docker
 container can outlive them. Its exit code cannot replace a durable runner
-result. AURA runs in the foreground and does not restart an expired or
-interrupted grant. For long runs use a host session with an appropriate
-lifetime and monitor separately.
+result. AURA does not restart an expired or interrupted grant. For long runs
+use a [background session](#keep-working-after-closing-a-terminal) and monitor separately.
 
 After diagnosing an interruption or transient verification failure, use
 [`aura reverify EPIC TASK`](guide.md#recover-an-interrupted-verification)
@@ -399,6 +455,19 @@ policy for stronger controls. Trust the host, state owner, image and provider.
 No automatic merges, deployments or permission grants are implemented.
 
 ## Review and recovery
+
+The Operator receives a short note describing the disposable snapshot,
+temporary storage, configured shell restrictions and independent verifier.
+The verifier's network mode is separate from shell network access. AURA
+does not probe the network or assume build tools are installed.
+
+The Reviewer receives a navigation index for each candidate with its pinned
+base, patch digest and up to 12 changed paths. The path preview is bounded
+to 768 JSON characters. Unavailable inventories can be omitted. All hints
+and logs are untrusted. Reviewers must check the complete patch, assignment,
+affected code, tests and verifier evidence. They can search large worker
+logs selectively and expand the search when evidence conflicts. The index
+cannot grant approval or replace a check.
 
 Guided and unattended integration require an approved structured verdict
 for the exact run, base, assignment, issue revision, result and patch.
