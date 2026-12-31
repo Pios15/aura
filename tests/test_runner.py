@@ -123,6 +123,8 @@ class RunnerTests(Fixture):
         self.assertIn("shell network access is disabled", prompt)
         self.assertIn("root filesystem is read-only", prompt)
         self.assertIn("home mount is temporary", prompt)
+        self.assertIn("Check local prerequisites", prompt)
+        self.assertIn("Never disable a sandbox", prompt)
         self.assertIn("independently with networking disabled", prompt)
         self.assertNotIn("fixture-vol", prompt)
         self.assertEqual((self.root / "out/assignment.md").read_bytes(), assignment)

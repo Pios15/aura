@@ -5,6 +5,7 @@ from pathlib import Path
 import tempfile
 from typing import Optional
 
+from contracts import add_cached_input
 from runtime import bounded, save
 
 NAME = "codex"
@@ -52,10 +53,9 @@ def token_usage(log: Path) -> Optional[dict]:
                    for key in ("input_tokens", "output_tokens")):
                 return None
             turns += 1
-            for key in totals:
-                value = usage.get(key, 0)
-                if type(value) is int and value >= 0:
-                    totals[key] += value
+            totals["input_tokens"] += usage["input_tokens"]
+            totals["output_tokens"] += usage["output_tokens"]
+            totals["cached_input_tokens"] = add_cached_input(totals["cached_input_tokens"], usage)
     return totals if turns else None
 
 

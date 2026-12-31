@@ -3,7 +3,7 @@ import json
 from pathlib import Path
 
 import codex_provider
-from contracts import interrupted_verification
+from contracts import add_cached_input, interrupted_verification
 
 
 def summarize(reports):
@@ -11,15 +11,19 @@ def summarize(reports):
     for usage in reports:
         try:
             inputs, outputs = usage["input_tokens"], usage["output_tokens"]
-            reused = usage.get("cached_input_tokens", 0)
-            if any(type(n) is not int or n < 0 for n in (inputs, outputs, reused)) or reused > inputs:
+            if any(type(n) is not int or n < 0 for n in (inputs, outputs)):
                 raise ValueError("Invalid token usage")
         except (ValueError, KeyError, TypeError):
             unknown += 1
         else:
-            cached += reused
+            cached = add_cached_input(cached, usage)
             tokens += inputs + outputs
     return dict(tokens=tokens, cached_input_tokens=cached, unknown_usage=unknown)
+
+
+def cached_display(summary):
+    cached = summary["cached_input_tokens"]
+    return "unknown" if cached is None else f"{cached:,}"
 
 
 def operator_result(path):
@@ -63,7 +67,9 @@ def reviewer_usage(state):
 def combined_usage(state, operators, reviewers):
     """Across all attempts and grants. The initial threshold is a reference only."""
     total = {key: operators[key] + reviewers[key]
-             for key in ("tokens", "cached_input_tokens", "unknown_usage")}
+             for key in ("tokens", "unknown_usage")}
+    counts = (operators["cached_input_tokens"], reviewers["cached_input_tokens"])
+    total["cached_input_tokens"] = None if None in counts else sum(counts)
     grants = state.get("grants", [])
     initial = grants[0].get("session_tokens") if grants else None
     total.update(grants=len(grants), initial_session_threshold=initial,

@@ -327,6 +327,9 @@ grant. Check the reset time with your provider. Enter the delay in minutes
 (1 to 10,080), then type `yes` to continue once. An unmetered Operator
 retry requires typing `accept unknown` instead. Enter alone stops.
 AURA has no reliable reset timestamp and sends no polling requests.
+This timer covers only provider calls managed by the running AURA workflow.
+It cannot resume a separate Codex conversation, a reviewer launched outside
+AURA or a host permission check.
 
 For noninteractive runs and trusted adapters, inspect the warning and use
 the same delay on the preview and confirmation. For example, to wait an
@@ -385,6 +388,11 @@ including a valid zero.
 Each task's `operator_usage` counts all attempts. `repeat_usage` is the
 subset after the first attempt, including corrections. Both include
 cached input in reported tokens and count unmetered attempts separately.
+For metered calls, `cached_input_tokens` is null (shown as unknown) if
+any turn lacks a reliable cache count. An explicit zero remains zero.
+With zero input the cached subset is also zero. Cache uncertainty alone
+doesn't affect limits on total input plus output. Older releases sometimes
+recorded missing counts as zero. AURA preserves those recorded values.
 A shared Reviewer session counts once at epic level. These figures cannot
 establish the fraction of a provider allowance consumed.
 

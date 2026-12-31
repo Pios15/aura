@@ -1,5 +1,9 @@
 # AURA 0.8.2 (unreleased)
 
+- Preserve metered totals when cached input is missing or invalid.
+  Consumers of JSON usage summaries should handle a null cache count.
+- Check nested shell write restrictions and network namespace separation
+  before each Operator wave, including retries.
 - Opt into a [filtered nested Operator sandbox](docs/sandbox.md) at planning
   time on Linux x86-64. The default and verifier isolation stay unchanged.
   Adapter readiness checks now require a pinned epic.

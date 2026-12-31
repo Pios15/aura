@@ -29,7 +29,7 @@ import workflow_cli
 from contracts import (AttemptResult, Decision, STATE_VERSION, ambiguous_retry,
                        interrupted_verification, load_state, read_result)
 from issues import github, requests
-from usage import check_session_budget, combined_usage, reviewer_usage, usage_summary
+from usage import cached_display, check_session_budget, combined_usage, reviewer_usage, usage_summary
 from runtime import LIMIT_DEFAULTS, DISPATCH_DEFAULTS, project_config, role_settings, worker_flags
 from runtime import claims, digest, file_digest, image_id, local_docker, output, save, state_dir
 
@@ -246,7 +246,7 @@ def runner(root, state, base, *args, task=None):
 def show_usage(state):
     usage = usage_summary(state.get("attempts", []))
     limit = state.get("limits", {}).get("tokens_per_epic", 0)
-    print(f"Operators: {usage['tokens']:,} tokens ({usage['cached_input_tokens']:,} cached input) across {usage['attempts']} attempts"
+    print(f"Operators: {usage['tokens']:,} tokens ({cached_display(usage)} cached input) across {usage['attempts']} attempts"
           f" · {usage['unknown_usage']} unmetered", flush=True)
     if limit and usage["unknown_usage"]:
         print(f"Epic threshold {limit:,} · further waves blocked by missing usage", flush=True)
@@ -449,14 +449,14 @@ def dispatch(root, state, jobs, retries, save_state, lease, policy=DEFAULT, *, o
                         task.get("allowed_files", grant["paths"]))
         queue.append((key, task))
         volumes.add(task["volume"])
-    if queue and "--operator-seccomp-sha256" in state.get("operator_flags", []):
-        # A failed sandbox check must not spend an attempt or mount a login.
-        preflight.check_sandbox(local_docker(), state["image"], OperatorOptions.from_flags(state["operator_flags"]))
     failed = False
     for attempt in range(retries + 1):
         work = []
         if attempt:
             show_usage(state)
+        if queue and "--operator-seccomp-sha256" in state.get("operator_flags", []):
+            # A failed sandbox check must not spend an attempt or mount a login.
+            preflight.check_sandbox(local_docker(), state["image"], OperatorOptions.from_flags(state["operator_flags"]))
         reservations = reserve_wave(root, state, queue, policy, durable=True, grant=grant)
         for (key, task), reservation in zip(queue, reservations):
             task["state"] = "running"

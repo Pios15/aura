@@ -7,7 +7,7 @@ import time
 import autonomy
 from contracts import ambiguous_retry, interrupted_verification
 from runtime import digest
-from usage import combined_usage, operator_result, reviewer_usage, session_usage, summarize, usage_summary
+from usage import cached_display, combined_usage, operator_result, reviewer_usage, session_usage, summarize, usage_summary
 
 HINTS = {
     "authentication": "check login",
@@ -241,7 +241,7 @@ def render(data):
         if task["next_action"] == "inspect_then_reverify":
             lines.append(f"  After inspection run aura reverify {data['epic']} {key}")
     usage = data["usage"]
-    lines.append(f"Operators {token_display(usage)} tokens · {usage['cached_input_tokens']:,} cached input"
+    lines.append(f"Operators {token_display(usage)} tokens · {cached_display(usage)} cached input"
                  f" · {usage['unknown_usage']} unmetered · {usage['estimated_cents']} estimated cents")
     if data["token_threshold"]:
         remaining = max(0, data["token_threshold"] - usage["tokens"])
@@ -249,7 +249,7 @@ def render(data):
                      else f"{remaining:,} remaining before next wave check")
     reviews = data["reviewer_usage"]
     if reviews["sessions"]:
-        lines.append(f"Reviewers {token_display(reviews)} tokens · {reviews['cached_input_tokens']:,} cached input"
+        lines.append(f"Reviewers {token_display(reviews)} tokens · {cached_display(reviews)} cached input"
                      f" · {reviews['sessions']} sessions · {reviews['unknown_usage']} unmetered")
     total = data["combined_usage"]
     lines.append(f"All grants · {token_display(total)} tokens · {total['unknown_usage']} unmetered")

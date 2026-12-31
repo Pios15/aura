@@ -1,11 +1,12 @@
 """Non-billable checks for a local Operator slot and host Reviewer."""
 import os
 import re
+import shlex
 import subprocess
 import tempfile
 import uuid
 
-from operator_sandbox import OperatorOptions, docker_options
+from operator_sandbox import NESTED, OperatorOptions, docker_options
 from runtime import bounded, claims, image_id, local_docker, output
 
 REVIEW_FLAGS = ("--json", "--ephemeral", "--ignore-user-config", "--ignore-rules",
@@ -67,21 +68,32 @@ def check_sandbox(docker, image, operator=OperatorOptions(read_only=True, isolat
     if operator.nested_bubblewrap:
         raise ValueError("Cannot attest a legacy unconfined adapter with the filtered probe")
     with docker_options(operator) as security:
-        _probe_shell(docker, image, security, operator.isolated_codex)
+        _probe_shell(docker, image, security, operator)
 
 
-def _probe_shell(docker, image, security, isolated):
+def _probe_shell(docker, image, security, operator):
     """Start a local Codex shell with no project, login mount or network."""
     name = "aura-sandbox-" + uuid.uuid4().hex
-    settings = ' -c sandbox_workspace_write.network_access=false' if isolated else ''
+    settings = ' -c sandbox_workspace_write.network_access=false' if operator.isolated_codex else ''
+    controls = []
+    setup = ""
+    command = "touch readiness"
+    if operator.sandbox == NESTED:
+        # A writable outer control prevents a read-only container from giving a false pass.
+        controls = ["--tmpfs", "/aura-control:rw,noexec,nosuid,nodev,size=1m,uid=1000,gid=1000,mode=0700"]
+        setup = "echo outer > /aura-control/check; outer=$(readlink /proc/self/ns/net); "
+        inner = ('net=$(readlink /proc/self/ns/net); test -n "$net"; test "$net" != "$1"; '
+                 'test "$(cat /aura-control/check)" = outer; '
+                 'if touch /aura-control/forbidden; then exit 1; fi; touch readiness')
+        command = 'sh -eu -c ' + shlex.quote(inner) + ' probe "$outer"'
     script = ("grep -Eq '^Seccomp:[[:space:]]+2$' /proc/self/status; "
               "grep -Eq '^NoNewPrivs:[[:space:]]+1$' /proc/self/status; "
               "grep -Eq '^CapEff:[[:space:]]+0+$' /proc/self/status; "
-              "mkdir -m 700 /tmp/home /tmp/work; cd /tmp/work; codex sandbox -- true; "
+              "mkdir -m 700 /tmp/home /tmp/work; cd /tmp/work; codex sandbox -- true; " + setup +
               """codex sandbox -c 'sandbox_mode="workspace-write"'""" + settings +
-              " -- touch readiness; test -f readiness")
+              " -- " + command + "; test -f readiness")
     cmd = [*docker, "run", "--rm", "--name", name, "--pull=never", "--log-driver=none",
-           "--network=none", *security, "--cap-drop=ALL", "--security-opt=no-new-privileges",
+           "--network=none", *security, *controls, "--cap-drop=ALL", "--security-opt=no-new-privileges",
            "--user", "1000:1000", "--pids-limit=512", "--memory=4g", "--cpus=2",
            "--tmpfs", "/tmp:rw,exec,nosuid,nodev,size=2g,mode=1777", "--workdir", "/tmp",
            "--tmpfs", "/codex-home:rw,exec,nosuid,nodev,size=64m,uid=1000,gid=1000,mode=0700",

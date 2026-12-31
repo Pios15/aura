@@ -100,6 +100,28 @@ class WorkflowTests(Fixture):
         self.assertEqual(state["head"], state["tasks"]["one"]["commit"])
         self.assertEqual(state["tasks"]["two"]["state"], "review")
 
+    def test_nested_retry_checks_isolation_before_second_reservation(self):
+        from test_runner import DOCKER
+        plan = self.root / "plan.json"
+        plan.write_text(json.dumps([dict(id="fixture", title="demo", scope="demo",
+                                         acceptance="demo", verification="demo")]))
+        self.flow("plan", "--plan", plan, "--image", "fixture", "--target", "main",
+                  "--operator-sandbox", "nested-v1")
+        self.tool("docker", DOCKER.replace('case "$1" in', '''case "$1" in
+    run)
+        case "$*" in
+            *"/aura-control/forbidden"*'readiness'*) echo probe >> "$HOME/events";;
+            *) exit 99;;
+        esac
+        test ! -f "$HOME/once"; exit;;
+    create) echo create >> "$HOME/events"; touch "$HOME/once"; exit 125;;
+esac
+case "$1" in'''))
+        self.flow("approve", "fixture", "--volume", "my-volume")
+        self.flow("dispatch", "--retries", "1", ok=False)
+        self.assertEqual((self.root / "events").read_text().splitlines(), ["probe", "create", "probe"])
+        self.assertEqual(len(self.status()["attempts"]), 1)
+
     def test_retry_and_completed_run_recovery(self):
         from pathlib import Path
         from test_runner import DOCKER

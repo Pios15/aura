@@ -13,6 +13,15 @@ TASK_STATES = {"planned", "approved", "running", "review", "rejected", "failed",
                "interrupted", "integrated"}
 
 
+def add_cached_input(total: Optional[int], usage: dict) -> Optional[int]:
+    """Accumulate a subset of validated input counts only when every count is reliable."""
+    inputs = usage["input_tokens"]
+    cached = usage.get("cached_input_tokens", 0 if inputs == 0 else None)
+    if total is None or type(cached) is not int or not 0 <= cached <= inputs:
+        return None
+    return total + cached
+
+
 def version(record: dict, expected: int, kind: str) -> int:
     if not isinstance(record, dict):
         raise ValueError(f"Expected a {kind} object")

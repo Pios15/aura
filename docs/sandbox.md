@@ -8,7 +8,9 @@ The owner can explicitly select `nested-v1` for one new plan. This gives
 Bubblewrap permission to create a sandbox inside the Operator container.
 It also exposes additional kernel operations to **every process in that
 container**. The rule comparison and regression tests below are reproducible.
-Independent security review and live provider evaluation remain outstanding.
+An independent Codex review of RC5 (`7f41f86`) supported experimental
+opt-in use. A live consumer trial passed on that revision. This was a
+code review and compatibility test, with no external security certification.
 
 ## Check the intended worker
 
@@ -17,6 +19,9 @@ mounts its volume read-only. The separate shell probe uses an empty temporary
 Codex home, no project or login mounts and no network. It checks for active
 seccomp filtering, no effective capabilities and no privilege escalation.
 It runs a sandboxed no-op and a scratch write with the workspace-write policy.
+For `nested-v1`, it also requires a different network namespace inside
+the shell and a denied write to a temporary directory outside the workspace
+that the outer process can write. The directory exists only during the probe.
 The probe cannot establish model access or test an authenticated session.
 
 ```sh
@@ -49,7 +54,8 @@ AURA refuses to attest an unconfined configuration or guess an adapter's
 settings without a plan.
 
 A nested dispatch repeats the offline check before reserving any attempts
-for the wave. Failure leaves the workflow available for inspection and
+for each wave, including a retry after container creation fails.
+Failure leaves the workflow available for inspection and
 spends no Operator attempt. The standard profile retains explicit preflight.
 A failed check never authorizes switching to unconfined mode.
 
@@ -111,6 +117,7 @@ python3 -B tests/smoke_workers.py --image LOCAL_IMAGE --sandbox-pair
 
 This explicitly tests both filters on the same immutable image without a
 provider call. It requires a specific baseline namespace denial and a
-successful filtered shell and scratch write. A generic failure, a CLI
+successful filtered shell, scratch write, outside write denial and separate
+inner network namespace. A generic failure, a CLI
 syntax error or unexpected baseline success cannot pass this comparison.
 Use `--sandbox-only` for a standalone default readiness check on other hosts.

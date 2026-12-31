@@ -134,7 +134,37 @@ experiments after the six outcomes above are validated.
    contamination before generalizing beyond the consumer. Keep fresh independent
    verification and verification of the exact integrated commit mandatory.
 
+## 0.8.2 — nested sandbox field trial
+
+The greenfield consumer reported a successful live run on RC5
+(`7f41f86fecea`). The filtered Operator sandbox started, verification stayed
+isolated and the Reviewer challenged the submitted work. The documentation
+assignment used 605,608 reported tokens, mostly cached input. The report
+doesn't split usage by role or establish a change in review efficiency.
+
+An independent Codex review of the [nested-v1 filter](docs/sandbox.md)
+and activation path on RC5 supported experimental opt-in use. Follow-up
+checks exercise inner network and filesystem isolation and repeat readiness
+before a retry. The consumer's assignment review covered a different patch.
+
 ## 0.9.0 — usability and evaluation
+
+### First follow-ups from RC5
+
+1. **Make usage interpretable before adding budget modes.** Show reported
+   input, cached and uncached input, output and total by role and across
+   attempts. Test a missing cache count, an explicit zero and a count
+   greater than input. Mark an unreliable breakdown as unknown while
+   retaining valid totals. Preserve existing grant limits. Compare matched
+   tasks before assigning any economic weight to cached input.
+2. **Guide focused checks.** The Operator encountered missing dependencies
+   and browser sandbox restrictions while independent verification passed.
+   For documentation changes, suggest relevant checks such as links and
+   formatting. Explain which tools are confirmed available in the worker
+   and which checks run in the verifier. On a missing prerequisite or
+   sandbox denial, report the limitation and avoid retrying unchanged or
+   weakening isolation. Measure redundant probes and missed defects on
+   the same task. Keep independent verification mandatory.
 
 ### Authorize an outcome in everyday terms
 

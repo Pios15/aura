@@ -105,8 +105,9 @@ def operator_context(args, verification_network):
         "AURA execution environment",
         "This checkout is a disposable Git snapshot without upstream history. "
         "Edit files here. AURA collects the diff, so leave changes uncommitted.",
-        "Shell approval is disabled. Stay within the sandbox. If a capability is denied, "
-        "report the limitation and avoid repeating the same failed probe.",
+        "Shell approval is disabled. Check local prerequisites before running tests. "
+        "If dependencies are missing or browser startup is restricted, report the limitation "
+        "and run other relevant checks. Never disable a sandbox or repeat an unchanged denied command.",
     ]
     if args.isolated_codex:
         notes.append("Codex shell network access is disabled. Use installed dependencies.")

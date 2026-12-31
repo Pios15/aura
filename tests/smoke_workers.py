@@ -136,7 +136,7 @@ def main():
         else:
             sys.exit("Expected a default namespace denial on this regression host")
         check_sandbox(docker, image, OperatorOptions.nested())
-        print("nested-v1 shell and scratch write passed on", image)
+        print("nested-v1 shell, scratch write, outside write denial and network namespace checks passed on", image)
         return
     if args.sandbox_only:
         try:
@@ -170,6 +170,7 @@ case "$*" in
     grep -q ' /codex-home .* - tmpfs ' /proc/self/mountinfo
     exit;;
   "sandbox -c "*' -- touch readiness') touch readiness; exit;;
+  "sandbox -c "*' -- sh -eu -c '*'/aura-control/forbidden'*) touch readiness; exit;;
   sandbox*) exit 99;;
 esac
 test "$CODEX_HOME" = /codex-home
