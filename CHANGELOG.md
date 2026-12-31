@@ -1,4 +1,4 @@
-# AURA 0.8.2 (unreleased)
+# AURA 0.8.2
 
 - Preserve metered totals when cached input is missing or invalid.
   Consumers of JSON usage summaries should handle a null cache count.
